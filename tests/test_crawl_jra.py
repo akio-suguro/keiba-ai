@@ -42,6 +42,41 @@ class CurrentMonthCrawlerEntrypointTests(unittest.TestCase):
         datetime_mock.now.assert_called_once_with(crawl_jra.JRA_TIMEZONE)
 
 
+class BackfillArgumentTests(unittest.TestCase):
+    def test_parses_inclusive_year_month_arguments(self):
+        args = crawl_jra.parse_cli_args(
+            ["--from", "2023-01", "--to", "2023-01"]
+        )
+
+        self.assertEqual(args.from_month, (2023, 1))
+        self.assertEqual(args.to_month, (2023, 1))
+        self.assertFalse(args.current_month_only)
+
+    def test_rejects_current_month_mode_with_backfill_arguments(self):
+        with self.assertRaises(SystemExit) as error:
+            crawl_jra.parse_cli_args(
+                [
+                    "--current-month-only",
+                    "--from",
+                    "2023-01",
+                    "--to",
+                    "2023-01",
+                ]
+            )
+
+        self.assertEqual(error.exception.code, 2)
+
+    def test_rejects_invalid_or_reversed_month_range(self):
+        with self.assertRaises(SystemExit):
+            crawl_jra.parse_cli_args(
+                ["--from", "2023-13", "--to", "2024-01"]
+            )
+        with self.assertRaises(SystemExit):
+            crawl_jra.parse_cli_args(
+                ["--from", "2023-02", "--to", "2023-01"]
+            )
+
+
 class RaceIndexUrlTests(unittest.TestCase):
     def test_years_cover_start_year_through_current_year(self):
         self.assertEqual(
@@ -751,6 +786,51 @@ class MainCrawlerTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertEqual(scanned_months, [(today.year, today.month)])
         discover_entries.assert_called_once_with(today=today)
+
+    def test_main_limits_backfill_to_inclusive_month_range(self):
+        scanned_months = []
+
+        def record_month(year, month, *_args, **_kwargs):
+            scanned_months.append((year, month))
+            return []
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch.object(
+                    crawl_jra,
+                    "DB_PATH",
+                    Path(temp_dir) / "test.sqlite",
+                ),
+                patch.object(
+                    crawl_jra,
+                    "year_month_checkdigits",
+                    return_value={"2301": "3F"},
+                ),
+                patch.object(
+                    crawl_jra,
+                    "discover_race_days",
+                    side_effect=record_month,
+                ),
+                patch.object(
+                    crawl_jra,
+                    "process_retry_queue",
+                ) as process_retry_queue,
+                patch.object(
+                    crawl_jra,
+                    "discover_upcoming_race_cnames",
+                ) as discover_entries,
+                patch.object(crawl_jra.SESSION, "close"),
+            ):
+                result = crawl_jra.main(
+                    from_month=(2023, 1),
+                    to_month=(2023, 1),
+                    enforce_database_size_limit=False,
+                )
+
+        self.assertEqual(result, 0)
+        self.assertEqual(scanned_months, [(2023, 1)])
+        process_retry_queue.assert_not_called()
+        discover_entries.assert_not_called()
 
     def test_current_month_crawls_published_future_entries(self):
         today = crawl_jra.jra_today()

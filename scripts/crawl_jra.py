@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -2164,12 +2165,83 @@ def crawl_one_entry(
 # メイン
 # ============================================================
 
+def parse_year_month(value: str) -> tuple[int, int]:
+    """Parse a YYYY-MM month argument."""
+    match = re.fullmatch(r"(\d{4})-(\d{2})", value)
+    if not match:
+        raise argparse.ArgumentTypeError("年月は YYYY-MM 形式で指定してください")
+
+    year, month = (int(part) for part in match.groups())
+    if year < START_YEAR or not 1 <= month <= 12:
+        raise argparse.ArgumentTypeError(
+            f"年月の範囲が不正です: {value}"
+        )
+    return year, month
+
+
+def validate_backfill_range(
+    *,
+    current_month_only: bool,
+    from_month: tuple[int, int] | None,
+    to_month: tuple[int, int] | None,
+) -> None:
+    if (from_month is None) != (to_month is None):
+        raise ValueError("--from と --to は両方指定してください")
+    if from_month is None or to_month is None:
+        return
+    if current_month_only:
+        raise ValueError(
+            "--current-month-only と --from/--to は併用できません"
+        )
+    if from_month > to_month:
+        raise ValueError("--from は --to 以前の年月を指定してください")
+
+
+def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="JRA race-results crawler")
+    parser.add_argument(
+        "--current-month-only",
+        action="store_true",
+        help="crawl current-month results and race entries for the next 7 days",
+    )
+    parser.add_argument(
+        "--from",
+        dest="from_month",
+        type=parse_year_month,
+        help="first month to crawl (inclusive), in YYYY-MM format",
+    )
+    parser.add_argument(
+        "--to",
+        dest="to_month",
+        type=parse_year_month,
+        help="last month to crawl (inclusive), in YYYY-MM format",
+    )
+    args = parser.parse_args(argv)
+    try:
+        validate_backfill_range(
+            current_month_only=args.current_month_only,
+            from_month=args.from_month,
+            to_month=args.to_month,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
+    return args
+
+
 def main(
     *,
     current_month_only: bool = False,
+    from_month: tuple[int, int] | None = None,
+    to_month: tuple[int, int] | None = None,
     enforce_database_size_limit: bool = True,
 ) -> int:
+    validate_backfill_range(
+        current_month_only=current_month_only,
+        from_month=from_month,
+        to_month=to_month,
+    )
     conn = connect_db()
+    backfill_mode = from_month is not None
 
     total_ok = 0
     total_error = 0
@@ -2198,7 +2270,8 @@ def main(
             )
             checkdigits = {}
         else:
-            total_error += process_retry_queue(conn)
+            if not backfill_mode:
+                total_error += process_retry_queue(conn)
             try:
                 checkdigits = year_month_checkdigits()
             except Exception as exc:
@@ -2208,16 +2281,28 @@ def main(
                 total_error += 1
 
         today = jra_today()
-        years = [today.year] if current_month_only else YEARS
+        if backfill_mode:
+            assert from_month is not None and to_month is not None
+            years = list(range(to_month[0], from_month[0] - 1, -1))
+        else:
+            years = [today.year] if current_month_only else YEARS
         for year in (years if checkdigits else []):
             if size_limit_reached:
                 break
             last_month = today.month if year == today.year else 12
-            months = (
-                [today.month]
-                if current_month_only
-                else range(last_month, 0, -1)
-            )
+            if backfill_mode:
+                assert from_month is not None and to_month is not None
+                first_month = (
+                    from_month[1] if year == from_month[0] else 1
+                )
+                final_month = to_month[1] if year == to_month[0] else 12
+                months = range(final_month, first_month - 1, -1)
+            else:
+                months = (
+                    [today.month]
+                    if current_month_only
+                    else range(last_month, 0, -1)
+                )
             for month in months:
                 if size_limit_reached:
                     break
@@ -2429,13 +2514,11 @@ def main(
 
 
 if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(description="JRA race-results crawler")
-    parser.add_argument(
-        "--current-month-only",
-        action="store_true",
-        help="crawl current-month results and race entries for the next 7 days",
+    args = parse_cli_args()
+    sys.exit(
+        main(
+            current_month_only=args.current_month_only,
+            from_month=args.from_month,
+            to_month=args.to_month,
+        )
     )
-    args = parser.parse_args()
-    sys.exit(main(current_month_only=args.current_month_only))

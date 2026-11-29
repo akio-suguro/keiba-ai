@@ -1,0 +1,129 @@
+name: JRA Results Backfill
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_month:
+        description: "First month to crawl (YYYY-MM)"
+        required: true
+        type: string
+        default: "2021-01"
+      to_month:
+        description: "Last month to crawl (YYYY-MM)"
+        required: true
+        type: string
+        default: "2021-01"
+
+permissions:
+  contents: read
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate monthly range
+        env:
+          FROM_MONTH: ${{ inputs.from_month }}
+          TO_MONTH: ${{ inputs.to_month }}
+        run: |
+          if [[ ! "$FROM_MONTH" =~ ^[0-9]{4}-(0[1-9]|1[0-2])$ ]]; then
+            echo "from_month must use YYYY-MM format." >&2
+            exit 1
+          fi
+          if [[ ! "$TO_MONTH" =~ ^[0-9]{4}-(0[1-9]|1[0-2])$ ]]; then
+            echo "to_month must use YYYY-MM format." >&2
+            exit 1
+          fi
+          if [ "$FROM_MONTH" != "$TO_MONTH" ]; then
+            echo "Dispatch one month per run to stay within the 120-minute limit." >&2
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.lock
+
+      - name: Install dependencies
+        run: pip install -r requirements.lock
+
+      - name: Run test suite
+        run: python -m pytest -q
+
+      - name: Check Neon database storage before backfill
+        env:
+          DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "NEON_DATABASE_URL secret is required." >&2
+            exit 1
+          fi
+          python - <<'PY'
+          from sqlalchemy import text
+          from scripts.database import connect_db
+
+          limit = 1_000_000_000
+          stop_at = int(limit * 0.8)
+          with connect_db() as connection:
+              size = connection.execute(
+                  text("SELECT pg_database_size(current_database())")
+              ).scalar_one()
+              races = connection.execute(
+                  text("SELECT MIN(race_date), MAX(race_date), COUNT(*) FROM races")
+              ).one()
+          print(
+              f"Current database storage (branch-local): "
+              f"{size:,} / {limit:,} bytes"
+          )
+          print("Other Neon branches and project-wide usage are not included.")
+          print(f"Race range/count before backfill: {races[0]} .. {races[1]} / {races[2]}")
+          if size >= stop_at:
+              raise SystemExit(
+                  "Current database is at least 80% of the 1 GB project allowance; stopping."
+              )
+          PY
+
+      - name: Run monthly results backfill
+        id: crawl
+        env:
+          DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+          FROM_MONTH: ${{ inputs.from_month }}
+          TO_MONTH: ${{ inputs.to_month }}
+        run: python scripts/crawl_jra.py --from "$FROM_MONTH" --to "$TO_MONTH"
+
+      - name: Check Neon database storage after backfill
+        if: always() && steps.crawl.outcome != 'skipped'
+        env:
+          DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+        run: |
+          python - <<'PY'
+          from sqlalchemy import text
+          from scripts.database import connect_db
+
+          limit = 1_000_000_000
+          stop_at = int(limit * 0.8)
+          with connect_db() as connection:
+              size = connection.execute(
+                  text("SELECT pg_database_size(current_database())")
+              ).scalar_one()
+              races = connection.execute(
+                  text("SELECT MIN(race_date), MAX(race_date), COUNT(*) FROM races")
+              ).one()
+          print(
+              f"Current database storage (branch-local): "
+              f"{size:,} / {limit:,} bytes"
+          )
+          print("Other Neon branches and project-wide usage are not included.")
+          print(f"Race range/count: {races[0]} .. {races[1]} / {races[2]}")
+          if size >= stop_at:
+              raise SystemExit(
+                  "Current database is at least 80% of the 1 GB project allowance."
+              )
+          PY
