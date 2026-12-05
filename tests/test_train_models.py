@@ -583,6 +583,49 @@ class TopThreeModelTests(unittest.TestCase):
         )
         self.assertTrue(segment["reference_only"])
 
+    def test_filtered_returns_apply_validation_thresholds_without_retuning(self):
+        predictions = pd.DataFrame(
+            {
+                "race_id": [1] * 4 + [2] * 4,
+                "horse_number": [1, 2, 3, 4] * 2,
+                "predicted_rank_in_race": [1, 2, 3, 4] * 2,
+                "market_win_probability": [
+                    0.4, 0.3, 0.2, 0.1, 0.5, 0.25, 0.15, 0.1
+                ],
+                "market_top3_probability": [
+                    0.6, 0.6, 0.6, 0.6, 0.7, 0.6, 0.5, 0.2
+                ],
+                "blended_probability": [
+                    0.9, 0.8, 0.7, 0.1, 0.5, 0.4, 0.3, 0.2
+                ],
+            }
+        )
+        payouts = pd.DataFrame(
+            {
+                "race_id": [1, 1, 1],
+                "bet_type": ["単勝", "馬連", "3連複"],
+                "combination": ["1", "1-2", "1-2-3"],
+                "amount": [200, 500, 800],
+            }
+        )
+        thresholds = {
+            "単勝": {"threshold": 2.0, "selected_on": "validation"},
+            "馬連": {"threshold": 0.2, "selected_on": "validation"},
+            "3連複": {"threshold": 0.1, "selected_on": "validation"},
+        }
+
+        result = train_model.simulate_filtered_payout_returns(
+            predictions,
+            payouts,
+            thresholds,
+        )
+
+        self.assertEqual(result["単勝"]["threshold"], 2.0)
+        self.assertEqual(result["単勝"]["test_purchase_races"], 1)
+        self.assertEqual(result["単勝"]["filtered_return_rate"], 2.0)
+        self.assertEqual(result["馬連"]["test_purchase_races"], 1)
+        self.assertEqual(result["3連複"]["test_purchase_races"], 1)
+
     def test_blend_alpha_uses_validation_log_loss(self):
         labels = pd.Series([1, 1, 0, 0])
         model_probabilities = pd.Series([0.85, 0.75, 0.15, 0.20])

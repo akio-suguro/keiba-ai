@@ -867,46 +867,17 @@ def simulate_payout_returns(
         "馬連": ("馬連", 2, False),
         "3連複": ("3連複", 3, False),
     }
-    results = {}
     prediction_race_count = predictions["race_id"].nunique()
-    for label, (bet_type, selection_count, ordered) in bet_specs.items():
-        returns = 0
-        race_count = 0
-        covered_races = set(
-            payouts.loc[payouts["bet_type"] == bet_type, "race_id"]
-            .astype(str)
-        )
-        for race_id, group in predictions.groupby("race_id", sort=False):
-            if str(race_id) not in covered_races:
-                continue
-            selected = (
-                group.sort_values(
-                    ["predicted_rank_in_race", "horse_number"],
-                    kind="stable",
-                )
-                .head(selection_count)["horse_number"]
-                .dropna()
-                .astype(int)
-                .tolist()
-            )
-            if len(selected) != selection_count:
-                continue
-            race_count += 1
-            if not ordered:
-                selected.sort()
-            combination = "-".join(str(number) for number in selected)
-            actual = payouts.loc[
-                (payouts["race_id"].astype(str) == str(race_id))
-                & (payouts["bet_type"] == bet_type)
-            ]
-            actual = actual.loc[
-                actual["combination"].map(
-                    lambda value: _normalize_combination(value, ordered=ordered)
-                )
-                == combination
-            ]
-            if not actual.empty:
-                returns += int(pd.to_numeric(actual["amount"]).sum())
+    outcomes = _race_payout_outcomes(predictions, payouts)
+    results = {}
+    for label, (bet_type, _, _) in bet_specs.items():
+        covered = [
+            outcome[bet_type]
+            for outcome in outcomes.values()
+            if bet_type in outcome
+        ]
+        race_count = len(covered)
+        returns = sum(covered)
         stake = race_count * stake_per_bet
         results[label] = {
             "races": race_count,
@@ -920,6 +891,302 @@ def simulate_payout_returns(
                 else 0.0
             ),
             "status": "computed" if race_count else "no_payout_coverage",
+        }
+    return results
+
+
+def _race_payout_outcomes(
+    predictions: pd.DataFrame,
+    payouts: pd.DataFrame,
+) -> dict[object, dict[str, int]]:
+    bet_specs = {
+        "単勝": ("単勝", 1, False),
+        "馬連": ("馬連", 2, False),
+        "3連複": ("3連複", 3, False),
+    }
+    payout_lookup = {}
+    covered_races_by_type = {}
+    for payout in payouts.itertuples(index=False):
+        bet_type = payout.bet_type
+        matching_spec = next(
+            (spec for spec in bet_specs.values() if spec[0] == bet_type),
+            None,
+        )
+        if matching_spec is None:
+            continue
+        race_key = str(payout.race_id)
+        covered_races_by_type.setdefault(bet_type, set()).add(race_key)
+        _, _, ordered = matching_spec
+        combination = _normalize_combination(
+            payout.combination,
+            ordered=ordered,
+        )
+        if combination is None:
+            continue
+        key = (race_key, bet_type, combination)
+        amount = pd.to_numeric(payout.amount, errors="coerce")
+        payout_lookup[key] = payout_lookup.get(key, 0) + (
+            0 if pd.isna(amount) else int(amount)
+        )
+
+    outcomes = {}
+    for race_id, group in predictions.groupby("race_id", sort=False):
+        race_key = str(race_id)
+        race_outcomes = {}
+        for bet_type, (payout_type, selection_count, ordered) in bet_specs.items():
+            if race_key not in covered_races_by_type.get(payout_type, set()):
+                continue
+            selected = (
+                group.sort_values(
+                    ["predicted_rank_in_race", "horse_number"],
+                    kind="stable",
+                )
+                .head(selection_count)["horse_number"]
+                .dropna()
+                .astype(int)
+                .tolist()
+            )
+            if len(selected) != selection_count:
+                continue
+            if not ordered:
+                selected.sort()
+            combination = "-".join(str(number) for number in selected)
+            race_outcomes[bet_type] = payout_lookup.get(
+                (race_key, payout_type, combination),
+                0,
+            )
+        if race_outcomes:
+            outcomes[race_id] = race_outcomes
+    return outcomes
+
+
+def _probability_prediction_rows(
+    data: pd.DataFrame,
+    model_probabilities: pd.Series,
+    market_probabilities: pd.DataFrame,
+    alpha: float,
+) -> pd.DataFrame:
+    columns = [
+        column
+        for column in (
+            "race_id",
+            "race_date",
+            "venue",
+            "race_name",
+            "horse_number",
+            "finish",
+            "target_top3",
+            "popularity",
+            "odds",
+        )
+        if column in data.columns
+    ]
+    rows = data[columns].copy()
+    rows["model_probability"] = model_probabilities.to_numpy()
+    rows["market_win_probability"] = (
+        market_probabilities["market_win_probability"].to_numpy()
+    )
+    rows["market_top3_probability"] = (
+        market_probabilities["market_top3_probability"].to_numpy()
+    )
+    rows["blended_probability"] = np.nan
+    covered = rows["market_top3_probability"].notna()
+    if alpha == 1:
+        rows["blended_probability"] = rows["model_probability"]
+    else:
+        rows.loc[covered, "blended_probability"] = (
+            alpha * rows.loc[covered, "model_probability"]
+            + (1 - alpha)
+            * rows.loc[covered, "market_top3_probability"]
+        )
+    ranked = rows.sort_values(
+        ["race_id", "blended_probability", "horse_number"],
+        ascending=[True, False, True],
+        kind="stable",
+        na_position="last",
+    )
+    ranked["predicted_rank_in_race"] = (
+        ranked.groupby("race_id").cumcount() + 1
+    )
+    rows["predicted_rank_in_race"] = (
+        ranked["predicted_rank_in_race"].reindex(rows.index).astype(int)
+    )
+    return rows
+
+
+def _filtered_purchase_races(
+    predictions: pd.DataFrame,
+    bet_type: str,
+    threshold: float,
+    *,
+    race_values: pd.DataFrame | None = None,
+) -> set:
+    values = (
+        race_values
+        if race_values is not None
+        else _filtered_race_values(predictions)
+    )
+    score_column = {
+        "単勝": "single_win_value",
+        "馬連": "quinella_probability_edge",
+        "3連複": "trio_probability_edge",
+    }[bet_type]
+    return set(values.index[values[score_column].ge(threshold)])
+
+
+def _filtered_race_values(predictions: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for race_id, group in predictions.groupby("race_id", sort=False):
+        if (
+            group["market_win_probability"].isna().any()
+            or group["market_top3_probability"].isna().any()
+            or group["blended_probability"].isna().any()
+        ):
+            continue
+        ordered = group.sort_values(
+            ["predicted_rank_in_race", "horse_number"],
+            kind="stable",
+        )
+        values = {}
+        top_one = ordered.iloc[0]
+        market_win = float(top_one["market_win_probability"])
+        values["single_win_value"] = (
+            float(top_one["blended_probability"]) / market_win
+            if market_win > 0
+            else -np.inf
+        )
+        for label, selection_count in (("quinella", 2), ("trio", 3)):
+            selected = ordered.head(selection_count)
+            if len(selected) != selection_count:
+                values[f"{label}_probability_edge"] = -np.inf
+            else:
+                values[f"{label}_probability_edge"] = float(
+                    (
+                        selected["blended_probability"]
+                        - selected["market_top3_probability"]
+                    ).mean()
+                )
+        rows.append({"race_id": race_id, **values})
+    if not rows:
+        return pd.DataFrame(
+            columns=[
+                "single_win_value",
+                "quinella_probability_edge",
+                "trio_probability_edge",
+            ],
+            index=pd.Index([], name="race_id"),
+        )
+    return pd.DataFrame(rows).set_index("race_id")
+
+
+def _select_filtered_thresholds(
+    validation_predictions: pd.DataFrame,
+    validation_payouts: pd.DataFrame,
+) -> dict[str, dict[str, object]]:
+    threshold_grids = {
+        "単勝": np.round(np.arange(0.75, 2.51, 0.05), 2),
+        "馬連": np.round(np.arange(-0.10, 0.101, 0.01), 2),
+        "3連複": np.round(np.arange(-0.10, 0.101, 0.01), 2),
+    }
+    race_values = _filtered_race_values(validation_predictions)
+    validation_outcomes = _race_payout_outcomes(
+        validation_predictions,
+        validation_payouts,
+    )
+    available_races = len(race_values)
+    minimum_purchases = min(
+        available_races,
+        max(30, int(np.ceil(available_races * 0.10))),
+    )
+    selected = {}
+    for bet_type, thresholds in threshold_grids.items():
+        candidates = []
+        for threshold in thresholds:
+            race_ids = _filtered_purchase_races(
+                validation_predictions,
+                bet_type,
+                float(threshold),
+                race_values=race_values,
+            )
+            if len(race_ids) < minimum_purchases:
+                continue
+            payout_values = [
+                validation_outcomes[race_id][bet_type]
+                for race_id in race_ids
+                if race_id in validation_outcomes
+                and bet_type in validation_outcomes[race_id]
+            ]
+            if not payout_values:
+                continue
+            return_rate = sum(payout_values) / (100 * len(payout_values))
+            candidates.append(
+                (
+                    float(return_rate),
+                    len(race_ids),
+                    -float(threshold),
+                    float(threshold),
+                )
+            )
+        if candidates:
+            _, purchase_count, _, threshold = max(candidates)
+            status = "selected_on_validation_return_rate"
+        else:
+            threshold = float(threshold_grids[bet_type][0])
+            purchase_count = len(
+                _filtered_purchase_races(
+                    validation_predictions,
+                    bet_type,
+                    threshold,
+                    race_values=race_values,
+                )
+            )
+            status = "no_threshold_met_minimum_purchase_and_payout_coverage"
+        selected[bet_type] = {
+            "threshold": threshold,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": int(purchase_count),
+            "minimum_validation_purchase_races": minimum_purchases,
+            "validation_status": status,
+        }
+    return selected
+
+
+def simulate_filtered_payout_returns(
+    predictions: pd.DataFrame,
+    payouts: pd.DataFrame,
+    threshold_selection: dict[str, dict[str, object]],
+    *,
+    full_purchase_predictions: pd.DataFrame | None = None,
+) -> dict[str, dict[str, object]]:
+    all_race_returns = simulate_payout_returns(
+        full_purchase_predictions
+        if full_purchase_predictions is not None
+        else predictions,
+        payouts,
+    )
+    race_values = _filtered_race_values(predictions)
+    results = {}
+    for bet_type, selection in threshold_selection.items():
+        threshold = float(selection["threshold"])
+        race_ids = _filtered_purchase_races(
+            predictions,
+            bet_type,
+            threshold,
+            race_values=race_values,
+        )
+        filtered = predictions.loc[predictions["race_id"].isin(race_ids)]
+        filtered_returns = simulate_payout_returns(filtered, payouts)[bet_type]
+        results[bet_type] = {
+            **selection,
+            "test_purchase_races": int(len(race_ids)),
+            "full_purchase_return_rate": all_race_returns[bet_type][
+                "return_rate"
+            ],
+            "full_purchase_net_yen": all_race_returns[bet_type]["net_yen"],
+            "filtered_return_rate": filtered_returns["return_rate"],
+            "filtered_net_yen": filtered_returns["net_yen"],
+            "payout_coverage_races": filtered_returns["races"],
+            "filtered_status": filtered_returns["status"],
         }
     return results
 
@@ -1452,6 +1719,29 @@ def main():
     predictions_df["marketless_probability"] = (
         test_marketless_probabilities.to_numpy()
     )
+    validation_probability_predictions = _probability_prediction_rows(
+        validation_df,
+        validation_model_probabilities,
+        validation_market_probabilities,
+        blend_alpha,
+    )
+    validation_payouts = load_payouts_for_races(validation_df["race_id"])
+    filtered_thresholds = _select_filtered_thresholds(
+        validation_probability_predictions,
+        validation_payouts,
+    )
+    test_probability_predictions = _probability_prediction_rows(
+        test_df,
+        test_model_probabilities,
+        test_market_probabilities,
+        blend_alpha,
+    )
+    filtered_payout_metrics = simulate_filtered_payout_returns(
+        test_probability_predictions,
+        test_payouts,
+        filtered_thresholds,
+        full_purchase_predictions=predictions_df,
+    )
     metrics["probability_metrics"] = {
         "calibration": {
             "method": "Platt scaling on raw LambdaRank scores",
@@ -1511,6 +1801,25 @@ def main():
         test_payouts,
         test_market_probabilities,
     )
+    metrics["payout_simulation_filtered"] = {
+        "threshold_selection_source": (
+            "chronological_validation_return_rate"
+        ),
+        "threshold_selection_constraints": (
+            "minimum max(30, 10% of market-covered validation races) "
+            "and available payout coverage"
+        ),
+        "single_win_approximation": (
+            "blended P(top3) multiplied by implied odds 1/P_market(win); "
+            "this is a proxy, not a calibrated win expected value"
+        ),
+        "quinella_trio_approximation": (
+            "mean blended P(top3) minus popularity-market P(top3) over "
+            "the model's top two or three runners"
+        ),
+        "validation": filtered_thresholds,
+        "test": filtered_payout_metrics,
+    }
     walk_forward = walk_forward_evaluate(
         df,
         marketless_categorical,
