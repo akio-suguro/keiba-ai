@@ -47,6 +47,8 @@ if __package__:
     from .database import (
         connect_db as open_database,
         execute as db_execute,
+        fetch_all as db_fetch_all,
+        fetch_one as db_fetch_one,
         initialize_schema,
         is_postgres,
         row_value,
@@ -57,6 +59,8 @@ else:
     from database import (
         connect_db as open_database,
         execute as db_execute,
+        fetch_all as db_fetch_all,
+        fetch_one as db_fetch_one,
         initialize_schema,
         is_postgres,
         row_value,
@@ -393,6 +397,11 @@ def init_db(conn) -> None:
     initialize_schema(conn)
 
 
+def _close_read_transaction(conn) -> None:
+    if not isinstance(conn, sqlite3.Connection) and conn.in_transaction():
+        conn.commit()
+
+
 def get_table_columns(conn, table_name: str) -> set[str]:
     return table_columns(conn, table_name)
 
@@ -419,11 +428,11 @@ def save_error(
                 now,
             ),
         )
-        existing = db_execute(
+        existing = db_fetch_one(
             conn,
             "SELECT retry_count FROM crawl_retry_queue WHERE url = ?",
             (url,),
-        ).fetchone()
+        )
         retry_count = int(existing[0]) + 1 if existing else 1
         delay_seconds = min(3600 * (2 ** min(retry_count - 1, 7)), 604800)
         next_retry = (
@@ -471,7 +480,7 @@ def clear_retry_queue(conn, url: str) -> None:
 def process_retry_queue(conn) -> int:
     """Retry due failed URLs with bounded work and durable backoff."""
     now = datetime.now().isoformat(timespec="seconds")
-    rows = db_execute(
+    rows = db_fetch_all(
         conn,
         """
         SELECT url
@@ -481,7 +490,7 @@ def process_retry_queue(conn) -> int:
         LIMIT ?
         """,
         (now, MAX_RETRIES_PER_RUN),
-    ).fetchall()
+    )
     errors = 0
     for row in rows:
         url = row_value(row, "url")
@@ -729,7 +738,7 @@ def race_result_already_saved(
     if "race_number" not in columns:
         return False
 
-    row = db_execute(
+    row = db_fetch_one(
         conn,
         """
         SELECT
@@ -755,7 +764,7 @@ def race_result_already_saved(
             details["venue"],
             details["race_number"],
         ),
-    ).fetchone()
+    )
     if row is not None:
         horse_count = row_value(row, "horse_count")
         finished_count = row_value(row, "finished_count")
@@ -775,7 +784,7 @@ def race_has_results(
 ) -> bool:
     """出馬表データで、結果が保存済みのレースを上書きしない。"""
     details = race_cname_details(cname)
-    row = db_execute(
+    row = db_fetch_one(
         conn,
         """
         SELECT 1
@@ -793,7 +802,7 @@ def race_has_results(
             details["venue"],
             details["race_number"],
         ),
-    ).fetchone()
+    )
     return row is not None
 
 
@@ -1756,7 +1765,10 @@ def insert_row(
         + (" RETURNING id" if is_postgres(conn) else ""),
         tuple(values[column] for column in columns),
     )
-    return result.scalar_one() if is_postgres(conn) else result.lastrowid
+    try:
+        return result.scalar_one() if is_postgres(conn) else result.lastrowid
+    finally:
+        result.close()
 
 
 def save_race(
@@ -1815,14 +1827,14 @@ def save_race(
     }
 
     with transaction(conn):
-        existing = db_execute(
+        existing = db_fetch_one(
             conn,
             "SELECT id FROM races WHERE url = ?",
             (race["url"],),
-        ).fetchone()
+        )
 
         if not existing and race.get("race_number") is not None:
-            existing = db_execute(
+            existing = db_fetch_one(
                 conn,
                 """
                 SELECT id
@@ -1838,7 +1850,7 @@ def save_race(
                     race["venue"],
                     race["race_number"],
                 ),
-            ).fetchone()
+            )
 
         if (
             not existing
@@ -1847,7 +1859,7 @@ def save_race(
             distance_operator = (
                 "IS NOT DISTINCT FROM" if is_postgres(conn) else "IS"
             )
-            existing = db_execute(
+            existing = db_fetch_one(
                 conn,
                 """
                 SELECT id
@@ -1866,7 +1878,7 @@ def save_race(
                     race["race_name"],
                     race.get("distance_m"),
                 ),
-            ).fetchone()
+            )
 
         if existing:
             race_id = row_value(existing, "id")
@@ -1896,7 +1908,7 @@ def save_race(
 
         existing_odds = {
             row_value(row, "horse_number"): row_value(row, "odds")
-            for row in db_execute(
+            for row in db_fetch_all(
                 conn,
                 """
                 SELECT horse_number, odds
@@ -1906,7 +1918,7 @@ def save_race(
                   AND horse_number IS NOT NULL
                 """,
                 (race_id,),
-            ).fetchall()
+            )
         }
 
         # 馬データは検証済みの場合のみ置換
@@ -2030,6 +2042,7 @@ def crawl_one_race(
                 "HTML構造の確認が必要です"
             )
 
+        _close_read_transaction(conn)
         save_race(conn, race, horses, payouts)
         clear_retry_queue(conn, url)
 
@@ -2082,8 +2095,9 @@ def crawl_one_entry(
                 "HTML構造の確認が必要です"
             )
 
+        _close_read_transaction(conn)
         save_race(conn, race, horses, [])
-        saved_counts = db_execute(
+        saved_counts = db_fetch_one(
             conn,
             """
             SELECT
@@ -2114,7 +2128,7 @@ def crawl_one_entry(
                 race["race_number"],
                 url,
             ),
-        ).fetchone()
+        )
         count_fields = (
             "total",
             "horse_number",
@@ -2271,6 +2285,7 @@ def main(
 
     try:
         init_db(conn)
+        _close_read_transaction(conn)
         db_size = (
             database_size_bytes()
             if enforce_database_size_limit

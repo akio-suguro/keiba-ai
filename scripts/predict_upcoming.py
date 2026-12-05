@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 import joblib
 import numpy as np
 import pandas as pd
+from psycopg import InternalError as PsycopgInternalError
+from sqlalchemy.exc import InternalError as SQLAlchemyInternalError
 from sklearn.metrics import brier_score_loss
 
 if __package__:
@@ -90,6 +92,73 @@ def _model_version() -> str:
     for path in (TOP3_MODEL_PATH, UPSET_MODEL_PATH):
         digest.update(path.read_bytes())
     return digest.hexdigest()[:16]
+
+
+def _save_predictions_once(
+    predictions: list[dict],
+    predicted_at: str,
+    model_version: str,
+) -> None:
+    with connect_db() as connection:
+        with transaction(connection):
+            for prediction in predictions:
+                execute(
+                    connection,
+                    """
+                    DELETE FROM predictions
+                    WHERE race_id = ? AND model_version = ?
+                    """,
+                    (prediction["race_id"], model_version),
+                )
+                execute(
+                    connection,
+                    """
+                    INSERT INTO predictions (
+                        race_id, predicted_at, cutoff_at, chaos_probability,
+                        uncertainty_score, decision, model_version,
+                        top3_predictions, upset_factors
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        prediction["race_id"],
+                        predicted_at,
+                        (
+                            f"{prediction['race_date']}T"
+                            f"{prediction['start_time']}:00+09:00"
+                            if prediction["start_time"]
+                            else None
+                        ),
+                        prediction["upset_probability"],
+                        None,
+                        prediction["upset_decision"],
+                        model_version,
+                        json.dumps(
+                            prediction["top3"],
+                            ensure_ascii=False,
+                            allow_nan=False,
+                        ),
+                        json.dumps(
+                            prediction["upset_factors"],
+                            ensure_ascii=False,
+                            allow_nan=False,
+                        ),
+                    ),
+                )
+
+
+def _save_predictions_with_retry(
+    predictions: list[dict],
+    predicted_at: str,
+    model_version: str,
+) -> None:
+    try:
+        _save_predictions_once(predictions, predicted_at, model_version)
+    except (PsycopgInternalError, SQLAlchemyInternalError) as error:
+        print(
+            "[PREDICTION] 保存接続の内部エラーを検出したため、"
+            f"新しい接続で1回再試行します: {error}"
+        )
+        _save_predictions_once(predictions, predicted_at, model_version)
 
 
 def _load_inputs(connection):
@@ -269,6 +338,7 @@ def evaluate_saved_predictions(connection) -> list[dict]:
                 )
         if not hits:
             if skipped_prediction_ids:
+                connection.commit()
                 with transaction(connection):
                     execute(
                         connection,
@@ -334,6 +404,7 @@ def evaluate_saved_predictions(connection) -> list[dict]:
             upset_metrics["brier_score"],
             upset_metrics["top_10pct_upset_rate"],
         )
+        connection.commit()
         with transaction(connection):
             execute(
                 connection,
@@ -422,6 +493,7 @@ def main() -> int:
             )
         evaluations = evaluate_saved_predictions(connection)
         races, horses, upcoming = _load_inputs(connection)
+        connection.commit()
         if upcoming.empty:
             print("[PREDICTION] 予測対象となる今後の出走表はありません")
             return 0
@@ -553,50 +625,11 @@ def main() -> int:
                 }
             )
 
-        with transaction(connection):
-            for prediction in predictions:
-                execute(
-                    connection,
-                    """
-                    DELETE FROM predictions
-                    WHERE race_id = ? AND model_version = ?
-                    """,
-                    (prediction["race_id"], model_version),
-                )
-                execute(
-                    connection,
-                    """
-                    INSERT INTO predictions (
-                        race_id, predicted_at, cutoff_at, chaos_probability,
-                        uncertainty_score, decision, model_version,
-                        top3_predictions, upset_factors
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        prediction["race_id"],
-                        predicted_at,
-                        (
-                            f"{prediction['race_date']}T"
-                            f"{prediction['start_time']}:00+09:00"
-                            if prediction["start_time"]
-                            else None
-                        ),
-                        prediction["upset_probability"],
-                        None,
-                        prediction["upset_decision"],
-                        model_version,
-                        json.dumps(
-                            prediction["top3"],
-                            ensure_ascii=False,
-                            allow_nan=False,
-                        ),
-                        json.dumps(
-                            prediction["upset_factors"],
-                            ensure_ascii=False,
-                            allow_nan=False,
-                        ),
-                    ),
-                )
+        _save_predictions_with_retry(
+            predictions,
+            predicted_at,
+            model_version,
+        )
 
     print(
         f"[PREDICTION] {len(predictions)}レースをDBに保存 "

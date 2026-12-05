@@ -7,9 +7,9 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 if __package__:
-    from .database import connect_db, execute, transaction
+    from .database import connect_db, execute, fetch_one, transaction
 else:
-    from database import connect_db, execute, transaction
+    from database import connect_db, execute, fetch_one, transaction
 
 
 JRA_TIMEZONE = ZoneInfo("Asia/Tokyo")
@@ -31,12 +31,12 @@ def should_run(connection, week_key: str) -> bool:
             )
             """,
         )
-        result = execute(
+        result = fetch_one(
             connection,
             "SELECT 1 FROM weekly_update_runs WHERE week_key = ?",
             (week_key,),
         )
-        return result.fetchone() is None
+        return result is None
 
 
 def mark_completed(connection, week_key: str) -> None:

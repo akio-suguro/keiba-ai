@@ -10,7 +10,7 @@ from typing import Any, Iterator, Mapping, Sequence
 
 import pandas as pd
 from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.engine import Connection, Engine, URL
+from sqlalchemy.engine import Connection, Engine, URL, make_url
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +41,10 @@ def get_engine() -> Engine:
     if isinstance(url, URL) and url.get_backend_name() == "sqlite":
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
         options["connect_args"] = {"timeout": 30}
+    elif make_url(url).get_backend_name() == "postgresql":
+        host = (make_url(url).host or "").lower()
+        if "pooler" in host:
+            options["connect_args"] = {"prepare_threshold": None}
     return create_engine(url, **options)
 
 
@@ -60,7 +64,11 @@ def table_columns(
     table: str,
 ) -> set[str]:
     if isinstance(connection, sqlite3.Connection):
-        rows = connection.execute(f'PRAGMA table_info("{table}")').fetchall()
+        result = connection.execute(f'PRAGMA table_info("{table}")')
+        try:
+            rows = result.fetchall()
+        finally:
+            result.close()
         return {row[1] for row in rows}
     return {
         column["name"]
@@ -99,11 +107,44 @@ def execute(
 ):
     """Execute SQL using portable named parameters on PostgreSQL."""
     if isinstance(connection, sqlite3.Connection):
-        return connection.execute(query, parameters)
-    if isinstance(parameters, Mapping):
-        return connection.execute(text(query), dict(parameters))
-    converted, bound = _named_query(query, parameters)
-    return connection.execute(text(converted), bound)
+        result = connection.execute(query, parameters)
+    elif isinstance(parameters, Mapping):
+        result = connection.execute(text(query), dict(parameters))
+    else:
+        converted, bound = _named_query(query, parameters)
+        result = connection.execute(text(converted), bound)
+    returns_rows = (
+        result.returns_rows
+        if isinstance(connection, Connection)
+        else result.description is not None
+    )
+    if not returns_rows:
+        result.close()
+    return result
+
+
+def fetch_one(
+    connection: Connection | sqlite3.Connection,
+    query: str,
+    parameters: Sequence[Any] | Mapping[str, Any] = (),
+):
+    result = execute(connection, query, parameters)
+    try:
+        return result.fetchone()
+    finally:
+        result.close()
+
+
+def fetch_all(
+    connection: Connection | sqlite3.Connection,
+    query: str,
+    parameters: Sequence[Any] | Mapping[str, Any] = (),
+):
+    result = execute(connection, query, parameters)
+    try:
+        return result.fetchall()
+    finally:
+        result.close()
 
 
 def read_sql_query(
@@ -136,7 +177,10 @@ def transaction(
         return
 
     if connection.in_transaction():
-        connection.commit()
+        raise RuntimeError(
+            "transaction() requires an idle SQLAlchemy connection; "
+            "close the caller-managed read transaction first"
+        )
     with connection.begin():
         yield connection
 
