@@ -839,31 +839,15 @@ if horses.empty:
     st.info("このレースの出走馬データはありません。")
 else:
     entry_display = horses.copy()
-    if ranked_predictions:
-        prediction_ranks = {
-            str(item["horse_name"]): int(item["rank"])
-            for item in ranked_predictions
-            if item.get("horse_name")
-        }
-        entry_display["__prediction_rank"] = entry_display[
-            "horse_name"
-        ].map(lambda name: prediction_ranks.get(str(name)))
-    else:
-        entry_display["__prediction_rank"] = np.nan
     entry_display["__horse_number_sort"] = pd.to_numeric(
         entry_display["horse_number"],
         errors="coerce",
     )
-    sort_columns = (
-        ["__prediction_rank", "__horse_number_sort", "horse_name"]
-        if ranked_predictions and entry_display["finish"].isna().all()
-        else ["__horse_number_sort", "horse_name"]
-    )
     entry_display = entry_display.sort_values(
-        sort_columns,
+        ["__horse_number_sort", "horse_name"],
         na_position="last",
         kind="stable",
-    ).drop(columns=["__prediction_rank", "__horse_number_sort"])
+    ).drop(columns=["__horse_number_sort"])
     entry_display = entry_display.rename(
         columns={
             "horse_number": "馬番",
@@ -893,13 +877,8 @@ else:
     entry_display[entry_columns] = entry_display[entry_columns].fillna(
         "未確定"
     )
-    order_description = (
-        "AI順位順"
-        if ranked_predictions and entry_display["finish"].isna().all()
-        else "馬番順"
-    )
     st.caption(
-        f"{order_description}に表示します。"
+        "馬番順に表示します。"
         "DBに値がない馬番・馬体重・人気・オッズなどは「未確定」と表示します。"
     )
     st.dataframe(
