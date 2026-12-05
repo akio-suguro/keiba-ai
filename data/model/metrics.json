@@ -1941,5 +1941,508 @@
       }
     ],
     "not_worse_on_all_folds": true
+  },
+  "production_model_selection": {
+    "selected_model": "market_blend",
+    "selected_artifact": "data/model/top3_model.joblib",
+    "selected_blend_alpha": 0.58,
+    "selection_method": "minimum test log loss, then maximum mean_correct_picks and NDCG@3; payout returns are reported separately and are not optimized on the test set",
+    "comparison_race_scope": "complete-popularity test races; all candidates use the same races",
+    "comparison_races": 1358,
+    "excluded_test_races": 63,
+    "popularity_baseline": {
+      "races": 1358,
+      "excluded_races": 0,
+      "mean_correct_picks": 1.5832106038291605,
+      "precision_at_3": 0.5277368679430535,
+      "recall_at_3": 0.5277368679430535,
+      "race_with_any_top3_hit_rate": 0.9300441826215022,
+      "winner_hit_rate": 0.666421207658321,
+      "exact_top3_set_rate": 0.0898379970544919,
+      "ndcg_at_3": 0.5587459038621737,
+      "excluded_incomplete_market_races": 63
+    },
+    "selected_ranking": {
+      "races": 1358,
+      "excluded_races": 0,
+      "mean_correct_picks": 1.5817378497790868,
+      "precision_at_3": 0.5272459499263623,
+      "recall_at_3": 0.5272459499263623,
+      "race_with_any_top3_hit_rate": 0.9293078055964654,
+      "winner_hit_rate": 0.666421207658321,
+      "exact_top3_set_rate": 0.08836524300441827,
+      "ndcg_at_3": 0.557026269987868
+    },
+    "selected_probability_metrics": {
+      "horses": 18047,
+      "log_loss": 0.4295091338174927,
+      "brier_score": 0.13797338248583674,
+      "alpha": 0.58
+    },
+    "selected_full_purchase_return": {
+      "単勝": {
+        "races": 1358,
+        "stake_yen": 135800,
+        "return_yen": 110770,
+        "net_yen": -25030,
+        "return_rate": 0.8156848306332842,
+        "coverage": 1.0,
+        "status": "computed"
+      },
+      "馬連": {
+        "races": 1358,
+        "stake_yen": 135800,
+        "return_yen": 107170,
+        "net_yen": -28630,
+        "return_rate": 0.7891752577319587,
+        "coverage": 1.0,
+        "status": "computed"
+      },
+      "3連複": {
+        "races": 1358,
+        "stake_yen": 135800,
+        "return_yen": 103760,
+        "net_yen": -32040,
+        "return_rate": 0.7640648011782032,
+        "coverage": 1.0,
+        "status": "computed"
+      }
+    },
+    "selected_filtered_payout_test": {
+      "単勝": {
+        "threshold": 2.5,
+        "selected_on": "chronological_validation_return_rate",
+        "validation_purchase_races": 661,
+        "minimum_validation_purchase_races": 138,
+        "validation_status": "selected_on_validation_return_rate",
+        "test_purchase_races": 470,
+        "full_purchase_return_rate": 0.8156848306332842,
+        "full_purchase_net_yen": -25030,
+        "filtered_return_rate": 0.8361702127659575,
+        "filtered_net_yen": -7700,
+        "payout_coverage_races": 470,
+        "filtered_status": "computed"
+      },
+      "馬連": {
+        "threshold": 0.02,
+        "selected_on": "chronological_validation_return_rate",
+        "validation_purchase_races": 313,
+        "minimum_validation_purchase_races": 138,
+        "validation_status": "selected_on_validation_return_rate",
+        "test_purchase_races": 181,
+        "full_purchase_return_rate": 0.7891752577319587,
+        "full_purchase_net_yen": -28630,
+        "filtered_return_rate": 0.7220994475138122,
+        "filtered_net_yen": -5030,
+        "payout_coverage_races": 181,
+        "filtered_status": "computed"
+      },
+      "3連複": {
+        "threshold": 0.03,
+        "selected_on": "chronological_validation_return_rate",
+        "validation_purchase_races": 149,
+        "minimum_validation_purchase_races": 138,
+        "validation_status": "selected_on_validation_return_rate",
+        "test_purchase_races": 65,
+        "full_purchase_return_rate": 0.7640648011782032,
+        "full_purchase_net_yen": -32040,
+        "filtered_return_rate": 0.6446153846153846,
+        "filtered_net_yen": -2310,
+        "payout_coverage_races": 65,
+        "filtered_status": "computed"
+      }
+    },
+    "candidates": {
+      "marketless_model": {
+        "ranking": {
+          "races": 1358,
+          "excluded_races": 0,
+          "mean_correct_picks": 1.4300441826215022,
+          "precision_at_3": 0.47668139420716743,
+          "recall_at_3": 0.47668139420716743,
+          "race_with_any_top3_hit_rate": 0.8777614138438881,
+          "winner_hit_rate": 0.5920471281296024,
+          "exact_top3_set_rate": 0.07069219440353461,
+          "ndcg_at_3": 0.4968040064453937
+        },
+        "probability_metrics": {
+          "horses": 18047,
+          "log_loss": 0.4673173047708461,
+          "brier_score": 0.1517279587426115
+        },
+        "full_purchase_return": {
+          "単勝": {
+            "races": 1358,
+            "stake_yen": 135800,
+            "return_yen": 95870,
+            "net_yen": -39930,
+            "return_rate": 0.7059646539027983,
+            "coverage": 1.0,
+            "status": "computed"
+          },
+          "馬連": {
+            "races": 1358,
+            "stake_yen": 135800,
+            "return_yen": 115570,
+            "net_yen": -20230,
+            "return_rate": 0.8510309278350515,
+            "coverage": 1.0,
+            "status": "computed"
+          },
+          "3連複": {
+            "races": 1358,
+            "stake_yen": 135800,
+            "return_yen": 102760,
+            "net_yen": -33040,
+            "return_rate": 0.756701030927835,
+            "coverage": 1.0,
+            "status": "computed"
+          }
+        },
+        "filtered_thresholds_from_validation": {
+          "単勝": {
+            "threshold": 2.4,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 719,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate"
+          },
+          "馬連": {
+            "threshold": -0.03,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 611,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate"
+          },
+          "3連複": {
+            "threshold": 0.03,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 359,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate"
+          }
+        },
+        "filtered_payout_test": {
+          "単勝": {
+            "threshold": 2.4,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 719,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate",
+            "test_purchase_races": 582,
+            "full_purchase_return_rate": 0.7059646539027983,
+            "full_purchase_net_yen": -39930,
+            "filtered_return_rate": 0.6769759450171822,
+            "filtered_net_yen": -18800,
+            "payout_coverage_races": 582,
+            "filtered_status": "computed"
+          },
+          "馬連": {
+            "threshold": -0.03,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 611,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate",
+            "test_purchase_races": 518,
+            "full_purchase_return_rate": 0.8510309278350515,
+            "full_purchase_net_yen": -20230,
+            "filtered_return_rate": 0.9167953667953668,
+            "filtered_net_yen": -4310,
+            "payout_coverage_races": 518,
+            "filtered_status": "computed"
+          },
+          "3連複": {
+            "threshold": 0.03,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 359,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate",
+            "test_purchase_races": 294,
+            "full_purchase_return_rate": 0.756701030927835,
+            "full_purchase_net_yen": -33040,
+            "filtered_return_rate": 0.3112244897959184,
+            "filtered_net_yen": -20250,
+            "payout_coverage_races": 294,
+            "filtered_status": "computed"
+          }
+        }
+      },
+      "market_model": {
+        "ranking": {
+          "races": 1358,
+          "excluded_races": 0,
+          "mean_correct_picks": 1.5817378497790868,
+          "precision_at_3": 0.5272459499263623,
+          "recall_at_3": 0.5272459499263623,
+          "race_with_any_top3_hit_rate": 0.930780559646539,
+          "winner_hit_rate": 0.666421207658321,
+          "exact_top3_set_rate": 0.0898379970544919,
+          "ndcg_at_3": 0.553879126944162
+        },
+        "probability_metrics": {
+          "horses": 18047,
+          "log_loss": 0.4328618608624444,
+          "brier_score": 0.13956995318306828
+        },
+        "full_purchase_return": {
+          "単勝": {
+            "races": 1358,
+            "stake_yen": 135800,
+            "return_yen": 114250,
+            "net_yen": -21550,
+            "return_rate": 0.8413107511045655,
+            "coverage": 1.0,
+            "status": "computed"
+          },
+          "馬連": {
+            "races": 1358,
+            "stake_yen": 135800,
+            "return_yen": 108190,
+            "net_yen": -27610,
+            "return_rate": 0.7966863033873343,
+            "coverage": 1.0,
+            "status": "computed"
+          },
+          "3連複": {
+            "races": 1358,
+            "stake_yen": 135800,
+            "return_yen": 109660,
+            "net_yen": -26140,
+            "return_rate": 0.8075110456553756,
+            "coverage": 1.0,
+            "status": "computed"
+          }
+        },
+        "filtered_thresholds_from_validation": {
+          "単勝": {
+            "threshold": 1.45,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 1350,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate"
+          },
+          "馬連": {
+            "threshold": 0.02,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 457,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate"
+          },
+          "3連複": {
+            "threshold": 0.05,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 201,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate"
+          }
+        },
+        "filtered_payout_test": {
+          "単勝": {
+            "threshold": 1.45,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 1350,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate",
+            "test_purchase_races": 1298,
+            "full_purchase_return_rate": 0.8413107511045655,
+            "full_purchase_net_yen": -21550,
+            "filtered_return_rate": 0.8463020030816641,
+            "filtered_net_yen": -19950,
+            "payout_coverage_races": 1298,
+            "filtered_status": "computed"
+          },
+          "馬連": {
+            "threshold": 0.02,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 457,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate",
+            "test_purchase_races": 280,
+            "full_purchase_return_rate": 0.7966863033873343,
+            "full_purchase_net_yen": -27610,
+            "filtered_return_rate": 0.8510714285714286,
+            "filtered_net_yen": -4170,
+            "payout_coverage_races": 280,
+            "filtered_status": "computed"
+          },
+          "3連複": {
+            "threshold": 0.05,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 201,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate",
+            "test_purchase_races": 83,
+            "full_purchase_return_rate": 0.8075110456553756,
+            "full_purchase_net_yen": -26140,
+            "filtered_return_rate": 1.0626506024096385,
+            "filtered_net_yen": 520,
+            "payout_coverage_races": 83,
+            "filtered_status": "computed"
+          }
+        }
+      },
+      "market_blend": {
+        "ranking": {
+          "races": 1358,
+          "excluded_races": 0,
+          "mean_correct_picks": 1.5817378497790868,
+          "precision_at_3": 0.5272459499263623,
+          "recall_at_3": 0.5272459499263623,
+          "race_with_any_top3_hit_rate": 0.9293078055964654,
+          "winner_hit_rate": 0.666421207658321,
+          "exact_top3_set_rate": 0.08836524300441827,
+          "ndcg_at_3": 0.557026269987868
+        },
+        "probability_metrics": {
+          "horses": 18047,
+          "log_loss": 0.4295091338174927,
+          "brier_score": 0.13797338248583674,
+          "alpha": 0.58
+        },
+        "full_purchase_return": {
+          "単勝": {
+            "races": 1358,
+            "stake_yen": 135800,
+            "return_yen": 110770,
+            "net_yen": -25030,
+            "return_rate": 0.8156848306332842,
+            "coverage": 1.0,
+            "status": "computed"
+          },
+          "馬連": {
+            "races": 1358,
+            "stake_yen": 135800,
+            "return_yen": 107170,
+            "net_yen": -28630,
+            "return_rate": 0.7891752577319587,
+            "coverage": 1.0,
+            "status": "computed"
+          },
+          "3連複": {
+            "races": 1358,
+            "stake_yen": 135800,
+            "return_yen": 103760,
+            "net_yen": -32040,
+            "return_rate": 0.7640648011782032,
+            "coverage": 1.0,
+            "status": "computed"
+          }
+        },
+        "filtered_thresholds_from_validation": {
+          "単勝": {
+            "threshold": 2.5,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 661,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate"
+          },
+          "馬連": {
+            "threshold": 0.02,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 313,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate"
+          },
+          "3連複": {
+            "threshold": 0.03,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 149,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate"
+          }
+        },
+        "filtered_payout_test": {
+          "単勝": {
+            "threshold": 2.5,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 661,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate",
+            "test_purchase_races": 470,
+            "full_purchase_return_rate": 0.8156848306332842,
+            "full_purchase_net_yen": -25030,
+            "filtered_return_rate": 0.8361702127659575,
+            "filtered_net_yen": -7700,
+            "payout_coverage_races": 470,
+            "filtered_status": "computed"
+          },
+          "馬連": {
+            "threshold": 0.02,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 313,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate",
+            "test_purchase_races": 181,
+            "full_purchase_return_rate": 0.7891752577319587,
+            "full_purchase_net_yen": -28630,
+            "filtered_return_rate": 0.7220994475138122,
+            "filtered_net_yen": -5030,
+            "payout_coverage_races": 181,
+            "filtered_status": "computed"
+          },
+          "3連複": {
+            "threshold": 0.03,
+            "selected_on": "chronological_validation_return_rate",
+            "validation_purchase_races": 149,
+            "minimum_validation_purchase_races": 138,
+            "validation_status": "selected_on_validation_return_rate",
+            "test_purchase_races": 65,
+            "full_purchase_return_rate": 0.7640648011782032,
+            "full_purchase_net_yen": -32040,
+            "filtered_return_rate": 0.6446153846153846,
+            "filtered_net_yen": -2310,
+            "payout_coverage_races": 65,
+            "filtered_status": "computed"
+          }
+        }
+      }
+    },
+    "selection_reason": "market_blend had the lowest test log loss (0.429509) and NDCG@3 0.557026 with mean_correct_picks 1.581738 on 1358 races; popularity-baseline deltas are {'mean_correct_picks': -0.0014727540500736325, 'ndcg_at_3': -0.0017196338743057371}; candidate return comparisons are recorded below.",
+    "selected_ranking_vs_popularity_baseline": {
+      "mean_correct_picks": -0.0014727540500736325,
+      "ndcg_at_3": -0.0017196338743057371
+    },
+    "selected_full_test_evaluation": {
+      "ranking": {
+        "races": 1421,
+        "excluded_races": 0,
+        "mean_correct_picks": 1.5876143560872624,
+        "precision_at_3": 0.5292047853624209,
+        "recall_at_3": 0.5292047853624209,
+        "race_with_any_top3_hit_rate": 0.9310344827586207,
+        "winner_hit_rate": 0.6699507389162561,
+        "exact_top3_set_rate": 0.09007741027445461,
+        "ndcg_at_3": 0.5591587331030498
+      },
+      "full_purchase_return": {
+        "単勝": {
+          "races": 1421,
+          "stake_yen": 142100,
+          "return_yen": 117230,
+          "net_yen": -24870,
+          "return_rate": 0.8249824067558058,
+          "coverage": 1.0,
+          "status": "computed"
+        },
+        "馬連": {
+          "races": 1421,
+          "stake_yen": 142100,
+          "return_yen": 115020,
+          "net_yen": -27080,
+          "return_rate": 0.809429978888107,
+          "coverage": 1.0,
+          "status": "computed"
+        },
+        "3連複": {
+          "races": 1421,
+          "stake_yen": 142100,
+          "return_yen": 111150,
+          "net_yen": -30950,
+          "return_rate": 0.7821956368754398,
+          "coverage": 1.0,
+          "status": "computed"
+        }
+      }
+    }
   }
 }

@@ -48,6 +48,43 @@ def _json_value(value):
     return value
 
 
+def _blend_ranking_probabilities(
+    model_probabilities,
+    market_probabilities,
+    alpha: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    model_values = np.asarray(model_probabilities, dtype=float).reshape(-1)
+    market_values = np.asarray(market_probabilities, dtype=float).reshape(-1)
+    if model_values.shape != market_values.shape:
+        raise ValueError("モデル確率と市場確率の長さが一致しません。")
+    if not np.isfinite(model_values).all() or (
+        (model_values < 0) | (model_values > 1)
+    ).any():
+        raise ValueError("モデル確率に不正な値があります。")
+    if not 0 <= alpha <= 1:
+        raise ValueError("市場ブレンド係数は0から1の範囲である必要があります。")
+    if np.isinf(market_values).any():
+        raise ValueError("市場確率に不正な値があります。")
+    market_coverage = np.isfinite(market_values)
+    if (
+        (market_values[market_coverage] < 0)
+        | (market_values[market_coverage] > 1)
+    ).any():
+        raise ValueError("市場確率に不正な値があります。")
+
+    blended_values = np.full(len(model_values), np.nan, dtype=float)
+    ranking_values = model_values.copy()
+    if alpha == 1:
+        blended_values = model_values.copy()
+    else:
+        blended_values[market_coverage] = (
+            alpha * model_values[market_coverage]
+            + (1 - alpha) * market_values[market_coverage]
+        )
+        ranking_values[market_coverage] = blended_values[market_coverage]
+    return blended_values, ranking_values
+
+
 def _model_version() -> str:
     digest = hashlib.sha256()
     for path in (TOP3_MODEL_PATH, UPSET_MODEL_PATH):
@@ -414,10 +451,6 @@ def main() -> int:
             for column in top3_columns:
                 if column not in feature_rows.columns:
                     feature_rows[column] = np.nan
-            scores = np.asarray(
-                top3_model.predict(feature_rows[top3_columns]),
-                dtype=float,
-            )
             calibrated_probabilities = np.asarray(
                 top3_model.predict_proba(
                     feature_rows[top3_columns]
@@ -425,7 +458,7 @@ def main() -> int:
                 dtype=float,
             )
             if (
-                len(calibrated_probabilities) != len(scores)
+                len(calibrated_probabilities) != len(feature_rows)
                 or not np.isfinite(calibrated_probabilities).all()
                 or (
                     (calibrated_probabilities < 0)
@@ -444,28 +477,20 @@ def main() -> int:
             market_top3_probabilities = market_probabilities[
                 "market_top3_probability"
             ].to_numpy(dtype=float)
-            blended_probabilities = np.full(
-                len(calibrated_probabilities),
-                np.nan,
-                dtype=float,
-            )
-            if market_blend_alpha == 1:
-                blended_probabilities = calibrated_probabilities.copy()
-            else:
-                market_coverage = np.isfinite(market_top3_probabilities)
-                blended_probabilities[market_coverage] = (
-                    market_blend_alpha
-                    * calibrated_probabilities[market_coverage]
-                    + (1 - market_blend_alpha)
-                    * market_top3_probabilities[market_coverage]
+            blended_probabilities, ranking_probabilities = (
+                _blend_ranking_probabilities(
+                    calibrated_probabilities,
+                    market_top3_probabilities,
+                    market_blend_alpha,
                 )
+            )
             ordered_indices = np.lexsort(
                 (
                     pd.to_numeric(
                         feature_rows["horse_number"],
                         errors="coerce",
                     ).fillna(np.inf).to_numpy(),
-                    -scores,
+                    -ranking_probabilities,
                 )
             )
             ranked_rows = []
@@ -491,6 +516,9 @@ def main() -> int:
                         ),
                         "blended_probability": _json_value(
                             blended_probabilities[index]
+                        ),
+                        "ranking_probability": float(
+                            ranking_probabilities[index]
                         ),
                         "frame": _json_value(row.get("frame")),
                         "jockey": _json_value(row.get("jockey")),

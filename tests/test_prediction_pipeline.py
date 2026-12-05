@@ -1,9 +1,37 @@
 import json
+import math
 import sqlite3
 import unittest
 
 from scripts.database import initialize_schema
-from scripts.predict_upcoming import evaluate_saved_predictions
+from scripts.predict_upcoming import (
+    _blend_ranking_probabilities,
+    evaluate_saved_predictions,
+)
+
+
+class ProductionProbabilityRankingTests(unittest.TestCase):
+    def test_blend_changes_rank_and_falls_back_when_market_is_unavailable(self):
+        blended, ranking = _blend_ranking_probabilities(
+            [0.8, 0.2, 0.3],
+            [0.0, 0.9, float("nan")],
+            0.5,
+        )
+
+        self.assertEqual(blended[:2].tolist(), [0.4, 0.55])
+        self.assertTrue(math.isnan(blended[2]))
+        self.assertEqual(ranking.tolist(), [0.4, 0.55, 0.3])
+
+    def test_marketless_ranking_uses_calibrated_model_probabilities(self):
+        model_probabilities = [0.7, 0.3]
+        blended, ranking = _blend_ranking_probabilities(
+            model_probabilities,
+            [float("nan"), float("nan")],
+            1.0,
+        )
+
+        self.assertEqual(blended.tolist(), model_probabilities)
+        self.assertEqual(ranking.tolist(), model_probabilities)
 
 
 class SavedPredictionEvaluationTests(unittest.TestCase):

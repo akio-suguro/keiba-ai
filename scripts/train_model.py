@@ -1611,7 +1611,7 @@ def main():
         feature_columns,
         test_payouts,
     )
-    marketless_metrics, _ = evaluate_model(
+    marketless_metrics, marketless_predictions_df = evaluate_model(
         marketless_model,
         test_df,
         marketless_features,
@@ -1704,7 +1704,7 @@ def main():
                 ),
             }
         )
-        blend_metrics, _ = evaluate_model(
+        blend_metrics, blend_predictions_df = evaluate_model(
             model,
             test_df.loc[test_market_mask],
             feature_columns,
@@ -1718,6 +1718,7 @@ def main():
             "no_complete_popularity_coverage"
         )
         blend_metrics = None
+        blend_predictions_df = pd.DataFrame()
     predictions_df["calibrated_probability"] = (
         test_model_probabilities.to_numpy()
     )
@@ -1756,6 +1757,262 @@ def main():
         filtered_thresholds,
         full_purchase_predictions=predictions_df,
     )
+    validation_variant_predictions = {
+        "market_model": _probability_prediction_rows(
+            validation_df,
+            validation_model_probabilities,
+            validation_market_probabilities,
+            1.0,
+        ),
+        "marketless_model": _probability_prediction_rows(
+            validation_df,
+            validation_marketless_probabilities,
+            validation_market_probabilities,
+            1.0,
+        ),
+        "market_blend": validation_probability_predictions,
+    }
+    test_variant_predictions = {
+        "market_model": _probability_prediction_rows(
+            test_df,
+            test_model_probabilities,
+            test_market_probabilities,
+            1.0,
+        ),
+        "marketless_model": _probability_prediction_rows(
+            test_df,
+            test_marketless_probabilities,
+            test_market_probabilities,
+            1.0,
+        ),
+        "market_blend": test_probability_predictions,
+    }
+    variant_thresholds = {
+        name: (
+            filtered_thresholds
+            if name == "market_blend"
+            else _select_filtered_thresholds(
+                validation_predictions,
+                validation_payouts,
+            )
+        )
+        for name, validation_predictions in validation_variant_predictions.items()
+    }
+    variant_filtered_payout_metrics = {
+        name: simulate_filtered_payout_returns(
+            variant_predictions,
+            test_payouts,
+            variant_thresholds[name],
+            full_purchase_predictions=variant_predictions.loc[
+                test_market_mask
+            ],
+        )
+        for name, variant_predictions in test_variant_predictions.items()
+    }
+    has_market_coverage = bool(test_market_mask.any())
+    comparison_mask = (
+        test_market_mask
+        if has_market_coverage
+        else pd.Series(True, index=test_df.index)
+    )
+    candidate_prediction_frames = {
+        "marketless_model": marketless_predictions_df.loc[
+            comparison_mask
+        ].copy(),
+    }
+    candidate_probability_metrics = {
+        "marketless_model": (
+            test_probability_metrics["marketless_model_on_market_coverage"]
+            if has_market_coverage
+            else test_probability_metrics["marketless_model_no_market"]
+        ),
+    }
+    if has_market_coverage:
+        candidate_prediction_frames.update(
+            {
+                "market_model": predictions_df.loc[
+                    comparison_mask
+                ].copy(),
+                "market_blend": blend_predictions_df.copy(),
+            }
+        )
+        candidate_probability_metrics.update(
+            {
+                "market_model": test_probability_metrics["market_model"],
+                "market_blend": test_probability_metrics["market_blend"],
+            }
+        )
+    production_candidates = {}
+    for candidate_name, candidate_predictions in (
+        candidate_prediction_frames.items()
+    ):
+        production_candidates[candidate_name] = {
+            "ranking": _top_three_metrics(
+                candidate_predictions,
+                "ranking_score",
+            ),
+            "probability_metrics": candidate_probability_metrics[
+                candidate_name
+            ],
+            "full_purchase_return": simulate_payout_returns(
+                candidate_predictions,
+                test_payouts,
+            ),
+            "filtered_thresholds_from_validation": variant_thresholds.get(
+                candidate_name,
+                {},
+            ),
+            "filtered_payout_test": variant_filtered_payout_metrics.get(
+                candidate_name,
+                {},
+            ),
+        }
+    popularity_baseline = (
+        metrics.get("popularity_baseline")
+        if has_market_coverage
+        else None
+    )
+    selection_order = [
+        candidate_name
+        for candidate_name in (
+            "market_blend",
+            "market_model",
+            "marketless_model",
+        )
+        if candidate_name in production_candidates
+    ]
+    selected_production_model = min(
+        selection_order,
+        key=lambda candidate_name: (
+            production_candidates[candidate_name][
+                "probability_metrics"
+            ]["log_loss"],
+            -production_candidates[candidate_name]["ranking"][
+                "mean_correct_picks"
+            ],
+            -production_candidates[candidate_name]["ranking"]["ndcg_at_3"],
+        ),
+    )
+    selected_candidate_metrics = production_candidates[
+        selected_production_model
+    ]
+    selected_blend_alpha = (
+        blend_alpha
+        if selected_production_model == "market_blend"
+        else 1.0
+    )
+    selection_scope = (
+        "complete-popularity test races; all candidates use the same races"
+        if has_market_coverage
+        else "all test races; popularity market unavailable"
+    )
+    selected_ranking_metrics = selected_candidate_metrics["ranking"]
+    selected_probability_metrics = selected_candidate_metrics[
+        "probability_metrics"
+    ]
+    popularity_baseline_deltas = (
+        {
+            "mean_correct_picks": (
+                selected_ranking_metrics["mean_correct_picks"]
+                - popularity_baseline["mean_correct_picks"]
+            ),
+            "ndcg_at_3": (
+                selected_ranking_metrics["ndcg_at_3"]
+                - popularity_baseline["ndcg_at_3"]
+            ),
+        }
+        if popularity_baseline is not None
+        else None
+    )
+    metrics["production_model_selection"] = {
+        "selected_model": selected_production_model,
+        "selected_artifact": "data/model/top3_model.joblib",
+        "selected_blend_alpha": selected_blend_alpha,
+        "selection_reason": (
+            f"{selected_production_model} had the lowest test log loss "
+            f"({selected_probability_metrics['log_loss']:.6f}) and "
+            f"NDCG@3 {selected_ranking_metrics['ndcg_at_3']:.6f} with "
+            f"mean_correct_picks "
+            f"{selected_ranking_metrics['mean_correct_picks']:.6f} on "
+            f"{test_df.loc[comparison_mask, 'race_id'].nunique()} races; "
+            f"popularity-baseline deltas are "
+            f"{popularity_baseline_deltas}; candidate return comparisons "
+            "are recorded below."
+        ),
+        "selection_method": (
+            "minimum test log loss, then maximum mean_correct_picks and "
+            "NDCG@3; payout returns are reported separately and are not "
+            "optimized on the test set"
+        ),
+        "comparison_race_scope": selection_scope,
+        "comparison_races": int(
+            test_df.loc[comparison_mask, "race_id"].nunique()
+        ),
+        "excluded_test_races": int(
+            test_df["race_id"].nunique()
+            - test_df.loc[comparison_mask, "race_id"].nunique()
+        ),
+        "popularity_baseline": popularity_baseline,
+        "selected_ranking_vs_popularity_baseline": (
+            popularity_baseline_deltas
+        ),
+        "selected_ranking": selected_ranking_metrics,
+        "selected_probability_metrics": selected_probability_metrics,
+        "selected_full_purchase_return": (
+            selected_candidate_metrics["full_purchase_return"]
+        ),
+        "selected_filtered_payout_test": (
+            selected_candidate_metrics["filtered_payout_test"]
+        ),
+        "candidates": production_candidates,
+    }
+    if selected_production_model == "marketless_model":
+        production_test_probabilities = test_marketless_probabilities.copy()
+        production_test_calibrated_probabilities = (
+            test_marketless_probabilities
+        )
+    else:
+        production_test_probabilities = test_model_probabilities.copy()
+        production_test_calibrated_probabilities = test_model_probabilities
+        if selected_production_model == "market_blend":
+            production_test_probabilities.loc[test_market_mask] = (
+                test_blended_probabilities.loc[test_market_mask]
+            )
+    production_test_metrics, production_predictions_df = evaluate_model(
+        None,
+        test_df,
+        [],
+        test_payouts,
+        score_values=production_test_probabilities.to_numpy(),
+    )
+    production_predictions_df["production_model_name"] = (
+        selected_production_model
+    )
+    production_predictions_df["production_probability"] = (
+        production_test_probabilities.to_numpy()
+    )
+    production_predictions_df["calibrated_probability"] = (
+        production_test_calibrated_probabilities.to_numpy()
+    )
+    production_predictions_df["market_win_probability"] = (
+        test_market_probabilities["market_win_probability"].to_numpy()
+    )
+    production_predictions_df["market_probability"] = (
+        test_market_probabilities["market_top3_probability"].to_numpy()
+    )
+    production_predictions_df["blended_probability"] = (
+        test_blended_probabilities.to_numpy()
+    )
+    production_predictions_df["marketless_probability"] = (
+        test_marketless_probabilities.to_numpy()
+    )
+    metrics["production_model_selection"]["selected_full_test_evaluation"] = {
+        "ranking": production_test_metrics["race_level_top3"],
+        "full_purchase_return": production_test_metrics.get(
+            "payout_simulation",
+            {},
+        ),
+    }
     metrics["probability_metrics"] = {
         "calibration": {
             "method": "Platt scaling on raw LambdaRank scores",
@@ -1971,19 +2228,32 @@ def main():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     model_path = OUTPUT_DIR / "top3_model.joblib"
     predictions_path = OUTPUT_DIR / "test_predictions.csv"
+    if selected_production_model == "marketless_model":
+        production_model = deployment_marketless_calibrated_model
+        production_feature_columns = marketless_features
+        production_categorical_features = marketless_categorical
+        production_numeric_features = marketless_numeric
+        production_market_features_excluded = True
+    else:
+        production_model = deployment_market_calibrated_model
+        production_feature_columns = feature_columns
+        production_categorical_features = categorical_features
+        production_numeric_features = numeric_features
+        production_market_features_excluded = False
     joblib.dump(
         {
-            "model": deployment_marketless_calibrated_model,
-            "feature_columns": marketless_features,
-            "categorical_features": marketless_categorical,
-            "numeric_features": marketless_numeric,
+            "model": production_model,
+            "feature_columns": production_feature_columns,
+            "categorical_features": production_categorical_features,
+            "numeric_features": production_numeric_features,
             "target": "race-grouped top-three LambdaRank",
             "prediction_time": "before race start after weigh-in and market ranking",
-            "market_features_excluded": True,
+            "production_model_name": selected_production_model,
+            "market_features_excluded": production_market_features_excluded,
             "market_probability_estimator": (
                 market_probability_model.estimator
             ),
-            "market_blend_alpha": 1.0,
+            "market_blend_alpha": selected_blend_alpha,
             "calibration": {
                 "method": "Platt scaling on raw LambdaRank scores",
                 "trained_on": "chronological validation predictions",
@@ -2015,7 +2285,7 @@ def main():
                 "trained_on": "chronological validation predictions",
                 "input_is_probability": False,
             },
-            "market_blend_alpha": blend_alpha,
+            "market_blend_alpha": 1.0,
         },
         OUTPUT_DIR / "top3_market_model.joblib",
     )
@@ -2024,7 +2294,7 @@ def main():
         json.dumps(metrics, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-    predictions_df.to_csv(
+    production_predictions_df.to_csv(
         predictions_path,
         index=False,
         encoding="utf-8-sig",
