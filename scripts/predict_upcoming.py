@@ -310,13 +310,16 @@ def evaluate_saved_predictions(connection) -> list[dict]:
             )
             evaluated_prediction_ids = prediction_ids + skipped_prediction_ids
             if evaluated_prediction_ids:
+                placeholders = ", ".join(
+                    "?" for _ in evaluated_prediction_ids
+                )
                 execute(
                     connection,
                     f"""
                     UPDATE predictions
                     SET evaluated_at = ?
                     WHERE prediction_id IN (
-                        {", ".join("?" for _ in prediction_ids)}
+                        {placeholders}
                     )
                     """,
                     [
