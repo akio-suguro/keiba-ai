@@ -195,6 +195,7 @@ def evaluate_saved_predictions(connection) -> list[dict]:
         hits = []
         used_races = []
         prediction_ids = []
+        skipped_prediction_ids = []
         upset_actuals = []
         upset_probabilities = []
         for row in version_rows.itertuples(index=False):
@@ -208,6 +209,9 @@ def evaluate_saved_predictions(connection) -> list[dict]:
             ranked = sorted(ranked, key=lambda item: item["rank"])
             selected = ranked[:3]
             if len(selected) != 3:
+                continue
+            if any(item["horse_number"] is None for item in selected):
+                skipped_prediction_ids.append(int(row.prediction_id))
                 continue
             actual_set = set(actual)
             hits.append(len({int(item["horse_number"]) for item in selected} & actual_set))
@@ -225,6 +229,22 @@ def evaluate_saved_predictions(connection) -> list[dict]:
                     }
                 )
         if not hits:
+            if skipped_prediction_ids:
+                with transaction(connection):
+                    execute(
+                        connection,
+                        f"""
+                        UPDATE predictions
+                        SET evaluated_at = ?
+                        WHERE prediction_id IN (
+                            {", ".join("?" for _ in skipped_prediction_ids)}
+                        )
+                        """,
+                        [
+                            datetime.now(JST).isoformat(timespec="seconds"),
+                            *skipped_prediction_ids,
+                        ],
+                    )
             continue
         metrics = simulate_payout_returns(
             pd.DataFrame(prediction_rows),
@@ -288,7 +308,8 @@ def evaluate_saved_predictions(connection) -> list[dict]:
                 """,
                 values,
             )
-            if prediction_ids:
+            evaluated_prediction_ids = prediction_ids + skipped_prediction_ids
+            if evaluated_prediction_ids:
                 execute(
                     connection,
                     f"""
@@ -300,7 +321,7 @@ def evaluate_saved_predictions(connection) -> list[dict]:
                     """,
                     [
                         datetime.now(JST).isoformat(timespec="seconds"),
-                        *prediction_ids,
+                        *evaluated_prediction_ids,
                     ],
                 )
         recorded.append(

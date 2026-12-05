@@ -7,6 +7,58 @@ from scripts.predict_upcoming import evaluate_saved_predictions
 
 
 class SavedPredictionEvaluationTests(unittest.TestCase):
+    def test_skips_and_marks_predictions_with_null_horse_numbers(self):
+        with sqlite3.connect(":memory:") as connection:
+            initialize_schema(connection)
+            connection.execute(
+                "INSERT INTO races (id, race_date) VALUES (1, '2026-01-03')"
+            )
+            connection.executemany(
+                """
+                INSERT INTO horses (race_id, horse_number, finish)
+                VALUES (1, ?, ?)
+                """,
+                [(1, 1), (2, 2), (3, 3)],
+            )
+            valid_ranked = [
+                {"rank": rank, "horse_number": horse_number}
+                for rank, horse_number in enumerate((1, 2, 3), start=1)
+            ]
+            predictions = [
+                (
+                    "model-v1",
+                    json.dumps(
+                        [{"rank": 1, "horse_number": None}, *valid_ranked[1:]]
+                    ),
+                ),
+                ("model-v1", json.dumps(valid_ranked)),
+                (
+                    "model-v2",
+                    json.dumps(
+                        [{"rank": 1, "horse_number": None}, *valid_ranked[1:]]
+                    ),
+                ),
+            ]
+            connection.executemany(
+                """
+                INSERT INTO predictions (
+                    race_id, predicted_at, model_version, top3_predictions
+                ) VALUES (1, '2026-01-01T10:00:00+09:00', ?, ?)
+                """,
+                predictions,
+            )
+
+            results = evaluate_saved_predictions(connection)
+            evaluated_at = connection.execute(
+                "SELECT evaluated_at FROM predictions ORDER BY prediction_id"
+            ).fetchall()
+            second_run = evaluate_saved_predictions(connection)
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["evaluated_races"], 1)
+        self.assertTrue(all(row[0] is not None for row in evaluated_at))
+        self.assertEqual(second_run, [])
+
     def test_evaluates_mature_predictions_once_and_records_payout_returns(self):
         with sqlite3.connect(":memory:") as connection:
             initialize_schema(connection)
