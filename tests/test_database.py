@@ -1,12 +1,38 @@
 import unittest
 from unittest.mock import patch
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 
 from scripts import database
 
 
 class DatabaseConnectionTests(unittest.TestCase):
+    def test_table_columns_closes_only_its_own_read_transaction(self):
+        engine = create_engine("sqlite://")
+        try:
+            with engine.connect() as connection:
+                connection.execute(
+                    text("CREATE TABLE sample (value INTEGER)")
+                ).close()
+                connection.commit()
+
+                self.assertEqual(
+                    database.table_columns(connection, "sample"),
+                    {"value"},
+                )
+                self.assertFalse(connection.in_transaction())
+
+                connection.execute(text("SELECT 1")).close()
+                self.assertTrue(connection.in_transaction())
+                self.assertEqual(
+                    database.table_columns(connection, "sample"),
+                    {"value"},
+                )
+                self.assertTrue(connection.in_transaction())
+                connection.rollback()
+        finally:
+            engine.dispose()
+
     def test_sqlalchemy_read_transaction_must_be_closed_before_write(self):
         engine = create_engine("sqlite://")
         try:

@@ -70,10 +70,14 @@ def table_columns(
         finally:
             result.close()
         return {row[1] for row in rows}
-    return {
+    was_in_transaction = connection.in_transaction()
+    columns = {
         column["name"]
         for column in inspect(connection).get_columns(table)
     }
+    if not was_in_transaction and connection.in_transaction():
+        connection.commit()
+    return columns
 
 
 def _named_query(
@@ -192,6 +196,10 @@ def initialize_schema(
     identity = (
         "INTEGER PRIMARY KEY AUTOINCREMENT"
         if isinstance(connection, sqlite3.Connection)
+        or (
+            isinstance(connection, Connection)
+            and connection.dialect.name == "sqlite"
+        )
         else "SERIAL PRIMARY KEY"
     )
     statements = [

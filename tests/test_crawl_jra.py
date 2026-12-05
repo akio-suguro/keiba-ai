@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import ANY, Mock, patch
 
 from bs4 import BeautifulSoup
+from sqlalchemy import create_engine, text
 
 from scripts import crawl_current_month, crawl_jra
 
@@ -508,6 +509,100 @@ class CrawlerRetryQueueTests(unittest.TestCase):
 
 
 class SaveRaceDeduplicationTests(unittest.TestCase):
+    def test_save_race_closes_active_sqlalchemy_read_transaction(self):
+        engine = create_engine("sqlite://")
+        race = {
+            "url": "https://example.test/race/1",
+            "race_date": "2026-12-06",
+            "venue": "中京",
+            "race_name": "SQLAlchemy test race",
+            "race_number": 1,
+        }
+        horses = [
+            {
+                "finish": number,
+                "horse_number": number,
+                "horse_name": f"Horse {number}",
+            }
+            for number in range(1, 6)
+        ]
+        try:
+            with engine.begin() as connection:
+                crawl_jra.init_db(connection)
+
+            with engine.connect() as connection:
+                connection.execute(text("SELECT 1")).close()
+                self.assertTrue(connection.in_transaction())
+
+                crawl_jra.save_race(connection, race, horses, [])
+
+                stored_race = connection.execute(
+                    text("SELECT id FROM races WHERE url = :url"),
+                    {"url": race["url"]},
+                ).one()
+                stored_horse_count = connection.execute(
+                    text("SELECT COUNT(*) FROM horses WHERE race_id = :id"),
+                    {"id": stored_race.id},
+                ).scalar_one()
+
+            self.assertEqual(stored_horse_count, 5)
+        finally:
+            engine.dispose()
+
+    def test_crawl_one_entry_saves_fixture_with_sqlalchemy_connection(self):
+        fixture_path = (
+            Path(__file__).parent
+            / "fixtures"
+            / "jra_tokyo_20261128_6r.html"
+        )
+        soup = BeautifulSoup(
+            fixture_path.read_text(encoding="utf-8"),
+            "html.parser",
+        )
+        cname = "pw01dde0105202605070620261128/8F"
+        race_info = {
+            "url": f"{crawl_jra.JRA_CARD_URL}?CNAME={cname}",
+            "race_date": None,
+            "venue": None,
+            "race_name": "fixture race",
+        }
+        engine = create_engine("sqlite://")
+        try:
+            with engine.begin() as connection:
+                crawl_jra.init_db(connection)
+
+            with engine.connect() as connection:
+                with (
+                    patch.object(
+                        crawl_jra,
+                        "fetch_jra_card_page",
+                        return_value=soup,
+                    ),
+                    patch.object(
+                        crawl_jra,
+                        "extract_race_info",
+                        return_value=race_info,
+                    ),
+                ):
+                    result = crawl_jra.crawl_one_entry(connection, cname)
+
+                stored = connection.execute(
+                    text(
+                        """
+                        SELECT horse_number, frame, odds, popularity,
+                               body_weight
+                        FROM horses
+                        ORDER BY horse_number
+                        """
+                    )
+                ).all()
+
+            self.assertEqual(result, (8, True))
+            self.assertEqual(len(stored), 8)
+            self.assertEqual(tuple(stored[5]), (6, 6, 2.4, 1, 508))
+        finally:
+            engine.dispose()
+
     def test_general_race_updates_matching_existing_static_race(self):
         with sqlite3.connect(":memory:") as conn:
             conn.row_factory = sqlite3.Row

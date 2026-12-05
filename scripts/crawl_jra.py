@@ -1798,6 +1798,7 @@ def save_race(
     race_columns = get_table_columns(conn, "races")
     horse_columns = get_table_columns(conn, "horses")
     payout_columns = get_table_columns(conn, "payouts")
+    _close_read_transaction(conn)
 
     race_values = {
         "url": race["url"],
