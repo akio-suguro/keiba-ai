@@ -109,7 +109,8 @@ def load_data():
     if not os.environ.get("DATABASE_URL", "").strip() and not DB_PATH.exists():
         raise FileNotFoundError(f"DBが見つかりません: {DB_PATH}")
 
-    with _connect_database() as conn:
+    conn = _connect_database()
+    try:
         race_columns = _table_columns(conn, "races")
         horse_columns = _table_columns(conn, "horses")
         required_races = {"id", "race_date"}
@@ -165,6 +166,8 @@ def load_data():
               AND r.race_date >= ?
         """
         df = read_sql_query(query, conn, params=(history_start,))
+    finally:
+        conn.close()
 
     if df.empty:
         raise ValueError("学習対象のデータがありません。")

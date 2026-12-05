@@ -976,6 +976,7 @@ class MainCrawlerTests(unittest.TestCase):
                 error_count = conn.execute(
                     "SELECT COUNT(*) FROM crawl_errors"
                 ).fetchone()[0]
+            conn.close()
 
         self.assertEqual(result, 0)
         self.assertEqual(discover_race_days.call_count, today.month)
@@ -1174,6 +1175,111 @@ class TransitionalRacePageTests(unittest.TestCase):
 
 
 class HorseFieldExtractionTests(unittest.TestCase):
+    def test_extracts_weight_fields_from_live_chukyo_entry_fixture(self):
+        fixture_path = (
+            Path(__file__).parent
+            / "fixtures"
+            / "jra_chukyo_20261205_1r.html"
+        )
+        soup = BeautifulSoup(
+            fixture_path.read_text(encoding="utf-8"),
+            "html.parser",
+        )
+
+        horses = crawl_jra.parse_entry_horses(soup)
+
+        self.assertEqual(len(horses), 15)
+        self.assertEqual(
+            [horse["body_weight"] for horse in horses],
+            [
+                438, 462, 472, 462, 458, 470, 464, 426,
+                468, 420, 460, 432, 432, 468, 502,
+            ],
+        )
+        self.assertEqual(
+            [horse["weight_change"] for horse in horses],
+            [
+                -8, 2, -6, -4, -2, 4, -2, -4,
+                8, -10, -6, 2, 4, -20, -8,
+            ],
+        )
+
+    def test_recrawl_replaces_unannounced_values_with_published_fields(self):
+        fixture_path = (
+            Path(__file__).parent
+            / "fixtures"
+            / "jra_chukyo_20261205_1r.html"
+        )
+        soup = BeautifulSoup(
+            fixture_path.read_text(encoding="utf-8"),
+            "html.parser",
+        )
+        cname = "pw01dde0107202604010120261205/47"
+        url = f"{crawl_jra.JRA_CARD_URL}?CNAME={cname}"
+        race_info = {
+            "url": url,
+            "race_date": None,
+            "venue": None,
+            "race_name": "fixture race",
+        }
+
+        with sqlite3.connect(":memory:") as conn:
+            conn.row_factory = sqlite3.Row
+            crawl_jra.init_db(conn)
+            cursor = conn.execute(
+                """
+                INSERT INTO races (url, race_date, venue, race_name, race_number)
+                VALUES (?, '2026-12-05', '中京', 'fixture race', 1)
+                """,
+                (url,),
+            )
+            race_id = cursor.lastrowid
+            conn.executemany(
+                """
+                INSERT INTO horses (
+                    race_id, horse_number, body_weight, weight_change,
+                    odds, popularity
+                ) VALUES (?, ?, NULL, NULL, NULL, NULL)
+                """,
+                [(race_id, number) for number in range(1, 16)],
+            )
+
+            with (
+                patch.object(
+                    crawl_jra,
+                    "fetch_jra_card_page",
+                    return_value=soup,
+                ),
+                patch.object(
+                    crawl_jra,
+                    "extract_race_info",
+                    return_value=race_info,
+                ),
+            ):
+                result = crawl_jra.crawl_one_entry(conn, cname)
+
+            stored = conn.execute(
+                """
+                SELECT horse_number, body_weight, weight_change, odds, popularity
+                FROM horses
+                WHERE race_id = ?
+                ORDER BY horse_number
+                """,
+                (race_id,),
+            ).fetchall()
+
+        self.assertEqual(result, (15, True))
+        self.assertEqual(len(stored), 15)
+        self.assertTrue(
+            all(
+                body_weight is not None
+                and weight_change is not None
+                and odds is not None
+                and popularity is not None
+                for _, body_weight, weight_change, odds, popularity in stored
+            )
+        )
+
     def test_extracts_all_fields_from_confirmed_tokyo_entry_fixture(self):
         fixture_path = (
             Path(__file__).parent

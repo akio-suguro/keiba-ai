@@ -292,6 +292,7 @@ class TopThreeModelTests(unittest.TestCase):
                                 34.0,
                             ),
                         )
+            conn.close()
 
             original_db_path = train_model.DB_PATH
             train_model.DB_PATH = database_path
