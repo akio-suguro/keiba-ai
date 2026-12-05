@@ -924,6 +924,198 @@ def simulate_payout_returns(
     return results
 
 
+def _distance_band(value) -> str:
+    distance = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+    if pd.isna(distance):
+        return "不明"
+    if distance <= 1400:
+        return "〜1400"
+    if 1500 <= distance <= 1800:
+        return "1500〜1800"
+    if 1900 <= distance <= 2200:
+        return "1900〜2200"
+    if distance >= 2300:
+        return "2300〜"
+    return "境界外"
+
+
+def _surface_condition(surface, turf_condition, dirt_condition) -> str:
+    surface_value = str(surface or "")
+    if "芝" in surface_value:
+        surface_name = "芝"
+        condition = turf_condition
+    elif "ダ" in surface_value:
+        surface_name = "ダート"
+        condition = dirt_condition
+    else:
+        surface_name = "その他"
+        condition = None
+    condition_value = str(condition or "不明").strip()
+    if condition_value not in {"良", "稍重", "重", "不良"}:
+        condition_value = "不明"
+    return f"{surface_name}_{condition_value}"
+
+
+def _favorite_implied_odds_band(probability) -> str:
+    value = pd.to_numeric(pd.Series([probability]), errors="coerce").iloc[0]
+    if pd.isna(value) or value <= 0:
+        return "不明"
+    implied_odds = 1 / value
+    if implied_odds <= 1.9:
+        return "〜1.9"
+    if implied_odds < 4:
+        return "2.0〜3.9"
+    return "4.0〜"
+
+
+def segment_analysis(
+    test_data: pd.DataFrame,
+    predictions: pd.DataFrame,
+    payouts: pd.DataFrame,
+    market_probabilities: pd.DataFrame,
+) -> dict[str, object]:
+    """Compare model/popularity rankings and payout returns by race segment."""
+    prediction_rows = predictions.copy()
+    for column in (
+        "distance_m",
+        "surface",
+        "turf_condition",
+        "dirt_condition",
+    ):
+        prediction_rows[column] = test_data[column].to_numpy()
+    prediction_rows["market_win_probability"] = (
+        market_probabilities["market_win_probability"].to_numpy()
+    )
+    prediction_rows["market_top3_probability"] = (
+        market_probabilities["market_top3_probability"].to_numpy()
+    )
+
+    race_metadata = prediction_rows.groupby(
+        "race_id",
+        sort=False,
+        as_index=False,
+    ).agg(
+        venue=("venue", "first"),
+        distance_m=("distance_m", "first"),
+        surface=("surface", "first"),
+        turf_condition=("turf_condition", "first"),
+        dirt_condition=("dirt_condition", "first"),
+        field_size=("horse_number", "size"),
+        market_coverage=("market_top3_probability", "count"),
+    )
+    favorite_probabilities = prediction_rows.loc[
+        pd.to_numeric(prediction_rows["popularity"], errors="coerce").eq(1)
+    ].groupby("race_id")["market_win_probability"].first()
+    race_metadata["favorite_implied_odds_band"] = (
+        race_metadata["race_id"]
+        .map(favorite_probabilities)
+        .map(_favorite_implied_odds_band)
+    )
+    race_metadata["distance_band"] = race_metadata["distance_m"].map(
+        _distance_band
+    )
+    race_metadata["surface_condition"] = race_metadata.apply(
+        lambda row: _surface_condition(
+            row["surface"],
+            row["turf_condition"],
+            row["dirt_condition"],
+        ),
+        axis=1,
+    )
+    race_metadata["field_size_band"] = pd.cut(
+        race_metadata["field_size"],
+        bins=[0, 9, 13, np.inf],
+        labels=["〜9", "10〜13", "14〜"],
+    ).astype("string").fillna("不明")
+    race_metadata["has_market_coverage"] = (
+        race_metadata["market_coverage"].eq(race_metadata["field_size"])
+    )
+
+    segment_columns = {
+        "venue": "venue",
+        "distance_band": "distance_band",
+        "surface_condition": "surface_condition",
+        "favorite_implied_odds_band": "favorite_implied_odds_band",
+        "field_size_band": "field_size_band",
+    }
+    results = {}
+    for segment_name, column in segment_columns.items():
+        segment_results = {}
+        for value, segment_races in race_metadata.groupby(
+            column,
+            sort=True,
+            dropna=False,
+            observed=True,
+        ):
+            race_ids = segment_races["race_id"]
+            segment_predictions = prediction_rows.loc[
+                prediction_rows["race_id"].isin(race_ids)
+            ].copy()
+            covered_race_ids = segment_races.loc[
+                segment_races["has_market_coverage"],
+                "race_id",
+            ]
+            covered_rows = segment_predictions.loc[
+                segment_predictions["race_id"].isin(covered_race_ids)
+            ].copy()
+            if covered_rows.empty:
+                model_metrics = None
+                popularity_metrics = None
+            else:
+                model_metrics = _top_three_metrics(
+                    covered_rows,
+                    "ranking_score",
+                )
+                covered_rows["_popularity_score"] = -pd.to_numeric(
+                    covered_rows["popularity"],
+                    errors="coerce",
+                )
+                popularity_metrics = _top_three_metrics(
+                    covered_rows,
+                    "_popularity_score",
+                )
+            payout_metrics = simulate_payout_returns(
+                segment_predictions,
+                payouts,
+            )
+            races = int(segment_races["race_id"].nunique())
+            segment_results[str(value)] = {
+                "races": races,
+                "compared_races": int(covered_race_ids.nunique()),
+                "excluded_incomplete_popularity_races": (
+                    races - int(covered_race_ids.nunique())
+                ),
+                "reference_only": races < 30,
+                "model_mean_correct_picks": (
+                    model_metrics["mean_correct_picks"]
+                    if model_metrics
+                    else None
+                ),
+                "model_ndcg_at_3": (
+                    model_metrics["ndcg_at_3"]
+                    if model_metrics
+                    else None
+                ),
+                "popularity_baseline_mean_correct_picks": (
+                    popularity_metrics["mean_correct_picks"]
+                    if popularity_metrics
+                    else None
+                ),
+                "popularity_baseline_ndcg_at_3": (
+                    popularity_metrics["ndcg_at_3"]
+                    if popularity_metrics
+                    else None
+                ),
+                "payout_simulation": payout_metrics,
+            }
+        results[segment_name] = segment_results
+    results["comparison_race_scope"] = (
+        "model and popularity baseline use identical complete-popularity "
+        "races; payout simulation uses every segment race with payout coverage"
+    )
+    return results
+
+
 def load_payouts_for_races(race_ids) -> pd.DataFrame:
     race_ids = [
         int(race_id)
@@ -1312,6 +1504,12 @@ def main():
         }
         if blend_metrics is not None
         else {"status": "no_complete_popularity_coverage"}
+    )
+    metrics["segment_analysis"] = segment_analysis(
+        test_df,
+        predictions_df,
+        test_payouts,
+        test_market_probabilities,
     )
     walk_forward = walk_forward_evaluate(
         df,

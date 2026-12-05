@@ -536,6 +536,53 @@ class TopThreeModelTests(unittest.TestCase):
             probabilities.loc[4:, "market_top3_probability"].isna().all()
         )
 
+    def test_segment_analysis_uses_common_popularity_race_coverage(self):
+        test_data = pd.DataFrame(
+            {
+                "distance_m": [1200] * 4 + [2000] * 4,
+                "surface": ["芝"] * 4 + ["ダート"] * 4,
+                "turf_condition": ["良"] * 4 + [None] * 4,
+                "dirt_condition": [None] * 4 + ["稍重"] * 4,
+            }
+        )
+        predictions = pd.DataFrame(
+            {
+                "race_id": [1] * 4 + [2] * 4,
+                "venue": ["中山"] * 4 + ["東京"] * 4,
+                "horse_number": [1, 2, 3, 4] * 2,
+                "finish": [1, 2, 3, 4] * 2,
+                "popularity": [1, 2, 3, 4] * 2,
+                "ranking_score": [4, 3, 2, 1] * 2,
+                "predicted_rank_in_race": [1, 2, 3, 4] * 2,
+            }
+        )
+        market_probabilities = pd.DataFrame(
+            {
+                "market_win_probability": [0.4, 0.3, 0.2, 0.1] * 2,
+                "market_top3_probability": [0.8, 0.75, 0.7, 0.75] * 2,
+            }
+        )
+        payouts = pd.DataFrame(
+            columns=["race_id", "bet_type", "combination", "amount"]
+        )
+
+        result = train_model.segment_analysis(
+            test_data,
+            predictions,
+            payouts,
+            market_probabilities,
+        )
+
+        segment = result["venue"]["中山"]
+        self.assertEqual(segment["races"], 1)
+        self.assertEqual(segment["compared_races"], 1)
+        self.assertEqual(segment["model_mean_correct_picks"], 3)
+        self.assertEqual(
+            segment["popularity_baseline_mean_correct_picks"],
+            3,
+        )
+        self.assertTrue(segment["reference_only"])
+
     def test_blend_alpha_uses_validation_log_loss(self):
         labels = pd.Series([1, 1, 0, 0])
         model_probabilities = pd.Series([0.85, 0.75, 0.15, 0.20])
