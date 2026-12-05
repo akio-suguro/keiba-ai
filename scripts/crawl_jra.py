@@ -1894,6 +1894,21 @@ def save_race(
         if race_id is None:
             raise RuntimeError("レースIDを取得できません")
 
+        existing_odds = {
+            row_value(row, "horse_number"): row_value(row, "odds")
+            for row in db_execute(
+                conn,
+                """
+                SELECT horse_number, odds
+                FROM horses
+                WHERE race_id = ?
+                  AND odds IS NOT NULL
+                  AND horse_number IS NOT NULL
+                """,
+                (race_id,),
+            ).fetchall()
+        }
+
         # 馬データは検証済みの場合のみ置換
         db_execute(
             conn,
@@ -1919,7 +1934,11 @@ def save_race(
                 "weight_change": horse.get("weight_change"),
                 "trainer": horse.get("trainer"),
                 "popularity": horse.get("popularity"),
-                "odds": horse.get("odds"),
+                "odds": (
+                    horse.get("odds")
+                    if horse.get("odds") is not None
+                    else existing_odds.get(horse.get("horse_number"))
+                ),
                 "corner_order": horse.get("corner_order"),
                 "horse_url": horse.get("horse_url"),
                 "jockey_url": horse.get("jockey_url"),

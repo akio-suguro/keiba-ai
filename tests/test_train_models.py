@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import joblib
 import numpy as np
@@ -411,6 +412,34 @@ class TopThreeModelTests(unittest.TestCase):
             [1, 2, 3, 4],
         )
 
+    def test_load_payouts_binds_numpy_race_ids_as_sqlite_integers(self):
+        connection = sqlite3.connect(":memory:")
+        try:
+            connection.execute(
+                """
+                CREATE TABLE payouts (
+                    race_id INTEGER, bet_type TEXT,
+                    combination TEXT, amount INTEGER
+                )
+                """
+            )
+            connection.execute(
+                "INSERT INTO payouts VALUES (101, '単勝', '1', 250)"
+            )
+            with patch.object(
+                train_model,
+                "_connect_database",
+                return_value=connection,
+            ):
+                payouts = train_model.load_payouts_for_races(
+                    pd.Series(np.array([101], dtype=np.int64))
+                )
+        finally:
+            connection.close()
+
+        self.assertEqual(payouts["race_id"].tolist(), [101])
+        self.assertEqual(payouts["amount"].tolist(), [250])
+
     def test_payout_simulation_reports_return_rate_for_win_quinella_and_trio(self):
         predictions = pd.DataFrame(
             {
@@ -462,6 +491,116 @@ class TopThreeModelTests(unittest.TestCase):
 
         self.assertEqual(metrics["race_level_top3"]["mean_correct_picks"], 3)
         self.assertEqual(metrics["race_level_top3"]["ndcg_at_3"], 1)
+
+    def test_popularity_market_model_normalizes_win_and_top3_probabilities(self):
+        training_rows = []
+        for race_id, winner_rank in enumerate([1, 1, 2, 1, 2, 1], start=1):
+            for rank in range(1, 5):
+                training_rows.append(
+                    {
+                        "race_id": race_id,
+                        "popularity": rank,
+                        "finish": (
+                            1
+                            if rank == winner_rank
+                            else rank + 1
+                            if rank < winner_rank
+                            else rank
+                        ),
+                    }
+                )
+        market_model = train_model.PopularityMarketProbabilityModel.fit(
+            pd.DataFrame(training_rows)
+        )
+        frame = pd.DataFrame(
+            {
+                "race_id": [10, 10, 10, 10, 11, 11, 11],
+                "popularity": [1, 2, 3, 4, 1, 2, None],
+            }
+        )
+
+        probabilities = market_model.predict_probabilities(frame)
+
+        self.assertAlmostEqual(
+            probabilities.loc[:3, "market_win_probability"].sum(),
+            1,
+        )
+        self.assertAlmostEqual(
+            probabilities.loc[:3, "market_top3_probability"].sum(),
+            3,
+        )
+        self.assertTrue(
+            probabilities.loc[:3, "market_win_probability"].is_monotonic_decreasing
+        )
+        self.assertTrue(
+            probabilities.loc[4:, "market_top3_probability"].isna().all()
+        )
+
+    def test_blend_alpha_uses_validation_log_loss(self):
+        labels = pd.Series([1, 1, 0, 0])
+        model_probabilities = pd.Series([0.85, 0.75, 0.15, 0.20])
+        market_probabilities = pd.Series([0.20, 0.30, 0.70, 0.80])
+
+        alpha, loss = train_model._choose_blend_alpha(
+            labels,
+            model_probabilities,
+            market_probabilities,
+        )
+
+        self.assertEqual(alpha, 1)
+        self.assertAlmostEqual(
+            loss,
+            train_model._binary_probability_metrics(
+                labels,
+                model_probabilities,
+            )["log_loss"],
+        )
+
+    def test_sigmoid_calibration_accepts_ranker_scores(self):
+        class RankingModel:
+            def predict(self, features):
+                return features["score"].to_numpy()
+
+        features = pd.DataFrame({"score": [-2.0, -1.0, 1.0, 2.0]})
+        labels = pd.Series([0, 0, 1, 1])
+        estimator = RankingModel()
+        calibrator = train_model._fit_score_calibrator(
+            labels,
+            estimator.predict(features),
+        )
+        calibrated = train_model.SigmoidCalibratedModel(
+            estimator,
+            calibrator,
+            input_is_probability=False,
+        )
+
+        probabilities = calibrated.predict_proba(features)
+
+        self.assertEqual(probabilities.shape, (4, 2))
+        self.assertTrue(np.allclose(probabilities.sum(axis=1), 1))
+        self.assertTrue(np.all(np.diff(probabilities[:, 1]) > 0))
+        self.assertEqual(calibrated.predict(features).tolist(), [-2, -1, 1, 2])
+
+    def test_metric_merge_preserves_old_keys_recursively(self):
+        merged = train_model._merge_metrics_preserving_keys(
+            {
+                "existing": {"keep": 1, "replace": 2},
+                "unchanged": 3,
+            },
+            {
+                "existing": {"replace": 4},
+                "added": 5,
+            },
+        )
+
+        self.assertEqual(
+            merged,
+            {
+                "existing": {"keep": 1, "replace": 4},
+                "unchanged": 3,
+                "added": 5,
+            },
+        )
 
 
 class UpsetFeatureTests(unittest.TestCase):

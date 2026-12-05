@@ -20,11 +20,13 @@ if __package__:
         transaction,
     )
     from .model_features import make_prediction_feature_rows
+    from .model_calibration import PopularityMarketProbabilityModel
     from .train_model import simulate_payout_returns
     from .train_upset_model import add_race_features
 else:
     from database import connect_db, execute, read_sql_query, table_columns, transaction
     from model_features import make_prediction_feature_rows
+    from model_calibration import PopularityMarketProbabilityModel
     from train_model import simulate_payout_returns
     from train_upset_model import add_race_features
 
@@ -348,6 +350,14 @@ def main() -> int:
     top3_saved = joblib.load(TOP3_MODEL_PATH)
     top3_model = top3_saved["model"]
     top3_columns = list(top3_saved["feature_columns"])
+    if "market_probability_estimator" not in top3_saved:
+        raise ValueError(
+            "予測モデルに人気由来市場確率がありません。モデルを再学習してください。"
+        )
+    market_probability_model = PopularityMarketProbabilityModel(
+        top3_saved["market_probability_estimator"]
+    )
+    market_blend_alpha = float(top3_saved["market_blend_alpha"])
     upset_model = joblib.load(UPSET_MODEL_PATH)
     upset_metrics = json.loads(UPSET_METRICS_PATH.read_text(encoding="utf-8"))
     upset_threshold = float(
@@ -408,6 +418,47 @@ def main() -> int:
                 top3_model.predict(feature_rows[top3_columns]),
                 dtype=float,
             )
+            calibrated_probabilities = np.asarray(
+                top3_model.predict_proba(
+                    feature_rows[top3_columns]
+                )[:, 1],
+                dtype=float,
+            )
+            if (
+                len(calibrated_probabilities) != len(scores)
+                or not np.isfinite(calibrated_probabilities).all()
+                or (
+                    (calibrated_probabilities < 0)
+                    | (calibrated_probabilities > 1)
+                ).any()
+            ):
+                raise ValueError(
+                    "top3モデルの校正済み確率に不正な値があります。"
+                )
+            market_probabilities = market_probability_model.predict_probabilities(
+                feature_rows
+            )
+            market_win_probabilities = market_probabilities[
+                "market_win_probability"
+            ].to_numpy(dtype=float)
+            market_top3_probabilities = market_probabilities[
+                "market_top3_probability"
+            ].to_numpy(dtype=float)
+            blended_probabilities = np.full(
+                len(calibrated_probabilities),
+                np.nan,
+                dtype=float,
+            )
+            if market_blend_alpha == 1:
+                blended_probabilities = calibrated_probabilities.copy()
+            else:
+                market_coverage = np.isfinite(market_top3_probabilities)
+                blended_probabilities[market_coverage] = (
+                    market_blend_alpha
+                    * calibrated_probabilities[market_coverage]
+                    + (1 - market_blend_alpha)
+                    * market_top3_probabilities[market_coverage]
+                )
             ordered_indices = np.lexsort(
                 (
                     pd.to_numeric(
@@ -428,6 +479,18 @@ def main() -> int:
                         "score": float(
                             100 * (len(ordered_indices) - rank + 1)
                             / len(ordered_indices)
+                        ),
+                        "calibrated_probability": float(
+                            calibrated_probabilities[index]
+                        ),
+                        "market_win_probability": _json_value(
+                            market_win_probabilities[index]
+                        ),
+                        "market_top3_probability": _json_value(
+                            market_top3_probabilities[index]
+                        ),
+                        "blended_probability": _json_value(
+                            blended_probabilities[index]
                         ),
                         "frame": _json_value(row.get("frame")),
                         "jockey": _json_value(row.get("jockey")),

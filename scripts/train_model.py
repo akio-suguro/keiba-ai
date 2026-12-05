@@ -13,11 +13,16 @@ import sklearn
 from sqlalchemy.engine import Connection
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
-from sklearn.metrics import ndcg_score
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import brier_score_loss, log_loss, ndcg_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
 if __package__:
+    from .model_calibration import (
+        PopularityMarketProbabilityModel,
+        SigmoidCalibratedModel,
+    )
     from .model_features import (
         HISTORICAL_FEATURE_COLUMNS,
         add_race_name_history_features,
@@ -26,6 +31,10 @@ if __package__:
         add_sex_age_features,
     )
 else:
+    from model_calibration import (
+        PopularityMarketProbabilityModel,
+        SigmoidCalibratedModel,
+    )
     from model_features import (
         HISTORICAL_FEATURE_COLUMNS,
         add_race_name_history_features,
@@ -456,6 +465,196 @@ def _fit_ranker(model, data: pd.DataFrame, feature_columns: list[str]):
     return model
 
 
+def _fit_score_calibrator(
+    labels: pd.Series,
+    scores,
+) -> LogisticRegression:
+    """Fit Platt scaling directly on ranking scores from validation."""
+    y = np.asarray(labels, dtype=int)
+    values = np.asarray(scores, dtype=float).reshape(-1, 1)
+    if len(y) != len(values) or len(np.unique(y)) != 2:
+        raise ValueError(
+            "確率校正には両クラスを含む時系列検証データが必要です。"
+        )
+    if not np.isfinite(values).all():
+        raise ValueError("確率校正用のランキングスコアが有限値ではありません。")
+    calibrator = LogisticRegression(
+        max_iter=1000,
+        random_state=RANDOM_STATE,
+    )
+    calibrator.fit(values, y)
+    return calibrator
+
+
+def _plackett_luce_top3_probabilities(
+    win_probabilities: np.ndarray,
+) -> np.ndarray:
+    """Convert win probabilities to top-three probabilities via Plackett-Luce."""
+    weights = np.asarray(win_probabilities, dtype=float)
+    if (
+        weights.ndim != 1
+        or len(weights) < 3
+        or not np.isfinite(weights).all()
+        or (weights < 0).any()
+        or weights.sum() <= 0
+    ):
+        raise ValueError("市場の勝率は3頭以上の有限な非負値が必要です。")
+
+    weights = weights / weights.sum()
+    field_size = len(weights)
+    top3_probabilities = np.zeros(field_size, dtype=float)
+    for first, first_probability in enumerate(weights):
+        top3_probabilities[first] += first_probability
+        remaining_after_first = 1 - first_probability
+        for second, second_weight in enumerate(weights):
+            if second == first:
+                continue
+            second_probability = (
+                first_probability * second_weight / remaining_after_first
+            )
+            top3_probabilities[second] += second_probability
+            remaining_after_second = (
+                remaining_after_first - second_weight
+            )
+            for third, third_weight in enumerate(weights):
+                if third == first or third == second:
+                    continue
+                top3_probabilities[third] += (
+                    second_probability
+                    * third_weight
+                    / remaining_after_second
+                )
+    return np.clip(top3_probabilities, 0, 1)
+
+
+def market_top3_probabilities(
+    frame: pd.DataFrame,
+    market_model: PopularityMarketProbabilityModel,
+) -> pd.Series:
+    """Return popularity-derived top-three probabilities for complete races."""
+    return market_model.predict_probabilities(frame)[
+        "market_top3_probability"
+    ]
+
+
+def market_coverage_by_year(frame: pd.DataFrame) -> dict[str, dict[str, int]]:
+    """Count odds and popularity coverage, including complete race coverage."""
+    required = {"race_id", "race_date", "odds", "popularity"}
+    missing = required - set(frame.columns)
+    if missing:
+        raise ValueError(f"市場カバレッジに必要な列がありません: {sorted(missing)}")
+    rows = frame[list(required)].copy()
+    rows["year"] = pd.to_datetime(
+        rows["race_date"],
+        errors="coerce",
+    ).dt.year
+    rows["odds"] = pd.to_numeric(rows["odds"], errors="coerce")
+    rows["popularity"] = pd.to_numeric(
+        rows["popularity"],
+        errors="coerce",
+    )
+    race_coverage = rows.groupby(
+        ["year", "race_id"],
+        sort=True,
+        dropna=False,
+    ).agg(
+        horses=("race_id", "size"),
+        odds_nonnull=("odds", "count"),
+        popularity_nonnull=("popularity", "count"),
+        popularity_unique=("popularity", "nunique"),
+    )
+    race_coverage["odds_complete"] = (
+        race_coverage["odds_nonnull"].eq(race_coverage["horses"])
+    )
+    race_coverage["popularity_complete"] = (
+        race_coverage["popularity_nonnull"].eq(race_coverage["horses"])
+    )
+    race_coverage["popularity_valid"] = (
+        race_coverage["popularity_complete"]
+        & race_coverage["popularity_unique"].eq(race_coverage["horses"])
+        & race_coverage["horses"].ge(3)
+    )
+    yearly = race_coverage.groupby("year", sort=True).agg(
+        horses=("horses", "sum"),
+        races=("horses", "size"),
+        odds_nonnull=("odds_nonnull", "sum"),
+        popularity_nonnull=("popularity_nonnull", "sum"),
+        odds_complete_races=("odds_complete", "sum"),
+        popularity_complete_races=("popularity_complete", "sum"),
+        popularity_valid_races=("popularity_valid", "sum"),
+    )
+    return {
+        str(int(year)): {
+            key: int(value)
+            for key, value in row.items()
+        }
+        for year, row in yearly.iterrows()
+    }
+
+
+def _choose_blend_alpha(
+    labels: pd.Series,
+    model_probabilities: pd.Series,
+    market_probabilities: pd.Series,
+) -> tuple[float, float]:
+    """Choose the model/market blend minimizing validation log loss."""
+    y = np.asarray(labels, dtype=int)
+    model_values = np.asarray(model_probabilities, dtype=float)
+    market_values = np.asarray(market_probabilities, dtype=float)
+    if (
+        len(y) != len(model_values)
+        or len(y) != len(market_values)
+        or not np.isfinite(model_values).all()
+        or not np.isfinite(market_values).all()
+    ):
+        raise ValueError("ブレンド検証データに欠損または不正な確率があります。")
+    if len(np.unique(y)) != 2:
+        raise ValueError("ブレンド検証には両クラスのラベルが必要です。")
+
+    candidates = []
+    for alpha in np.linspace(0, 1, 101):
+        blended = alpha * model_values + (1 - alpha) * market_values
+        loss = float(log_loss(y, blended, labels=[0, 1]))
+        candidates.append((loss, -float(alpha), float(alpha)))
+    loss, _, alpha = min(candidates)
+    return alpha, loss
+
+
+def _binary_probability_metrics(
+    labels: pd.Series,
+    probabilities: pd.Series,
+) -> dict[str, float | int]:
+    y = np.asarray(labels, dtype=int)
+    values = np.asarray(probabilities, dtype=float)
+    if (
+        len(y) != len(values)
+        or not len(y)
+        or not np.isfinite(values).all()
+        or ((values < 0) | (values > 1)).any()
+    ):
+        raise ValueError("確率評価に無効な入力があります。")
+    return {
+        "horses": int(len(y)),
+        "log_loss": float(log_loss(y, values, labels=[0, 1])),
+        "brier_score": float(brier_score_loss(y, values)),
+    }
+
+
+def _merge_metrics_preserving_keys(
+    existing: dict,
+    updates: dict,
+) -> dict:
+    """Update metric values without deleting existing keys at any depth."""
+    merged = dict(existing)
+    for key, value in updates.items():
+        old_value = existing.get(key)
+        if isinstance(old_value, dict) and isinstance(value, dict):
+            merged[key] = _merge_metrics_preserving_keys(old_value, value)
+        else:
+            merged[key] = value
+    return merged
+
+
 def _top_three_metrics(
     frame: pd.DataFrame,
     score_column: str,
@@ -536,12 +735,18 @@ def evaluate_model(
     test_df,
     feature_columns,
     payouts: pd.DataFrame | None = None,
+    *,
+    score_values=None,
 ):
     """Report race-ranking quality, market baselines and payout returns."""
-    if hasattr(model, "predict_proba"):
+    if score_values is not None:
+        scores = np.asarray(score_values, dtype=float).reshape(-1)
+    elif hasattr(model, "predict_proba"):
         scores = model.predict_proba(test_df[feature_columns])[:, 1]
     else:
         scores = np.asarray(model.predict(test_df[feature_columns])).reshape(-1)
+    if len(scores) != len(test_df) or not np.isfinite(scores).all():
+        raise ValueError("評価用ランキングスコアに欠損または不正な値があります。")
     y_test = test_df["target_top3"].astype(int)
 
     metrics = {
@@ -720,7 +925,11 @@ def simulate_payout_returns(
 
 
 def load_payouts_for_races(race_ids) -> pd.DataFrame:
-    race_ids = list(pd.unique(race_ids))
+    race_ids = [
+        int(race_id)
+        for race_id in pd.unique(race_ids)
+        if pd.notna(race_id)
+    ]
     if not race_ids:
         return pd.DataFrame(columns=["race_id", "bet_type", "combination", "amount"])
     placeholders = ", ".join("?" for _ in race_ids)
@@ -812,19 +1021,6 @@ def main():
 
     model = build_model(categorical_features, numeric_features)
     _fit_ranker(model, train_df, feature_columns)
-
-    test_payouts = load_payouts_for_races(test_df["race_id"])
-    validation_metrics, _ = evaluate_model(
-        model,
-        validation_df,
-        feature_columns,
-    )
-    metrics, predictions_df = evaluate_model(
-        model,
-        test_df,
-        feature_columns,
-        test_payouts,
-    )
     market_feature_names = {"popularity", "odds"}
     marketless_categorical = [
         name for name in categorical_features
@@ -841,11 +1037,281 @@ def main():
         marketless_numeric,
     )
     _fit_ranker(marketless_model, train_df, marketless_features)
+
+    market_probability_model = PopularityMarketProbabilityModel.fit(
+        train_df
+    )
+    validation_metrics, _ = evaluate_model(
+        model,
+        validation_df,
+        feature_columns,
+    )
+    market_calibrator = _fit_score_calibrator(
+        validation_df["target_top3"],
+        model.predict(validation_df[feature_columns]),
+    )
+    marketless_calibrator = _fit_score_calibrator(
+        validation_df["target_top3"],
+        marketless_model.predict(
+            validation_df[marketless_features]
+        ),
+    )
+    calibrated_market_model = SigmoidCalibratedModel(
+        model,
+        market_calibrator,
+        input_is_probability=False,
+    )
+    calibrated_marketless_model = SigmoidCalibratedModel(
+        marketless_model,
+        marketless_calibrator,
+        input_is_probability=False,
+    )
+    validation_market_probabilities = market_probability_model.predict_probabilities(
+        validation_df
+    )
+    validation_market_mask = validation_market_probabilities[
+        "market_top3_probability"
+    ].notna()
+    validation_model_probabilities = pd.Series(
+        calibrated_market_model.predict_proba(
+            validation_df[feature_columns]
+        )[:, 1],
+        index=validation_df.index,
+    )
+    validation_marketless_probabilities = pd.Series(
+        calibrated_marketless_model.predict_proba(
+            validation_df[marketless_features]
+        )[:, 1],
+        index=validation_df.index,
+    )
+    if validation_market_mask.any():
+        blend_alpha, validation_blend_log_loss = _choose_blend_alpha(
+            validation_df.loc[validation_market_mask, "target_top3"],
+            validation_model_probabilities.loc[validation_market_mask],
+            validation_market_probabilities.loc[
+                validation_market_mask,
+                "market_top3_probability",
+            ],
+        )
+        validation_market_probability_metrics = {
+            "market_model": _binary_probability_metrics(
+                validation_df.loc[validation_market_mask, "target_top3"],
+                validation_model_probabilities.loc[validation_market_mask],
+            ),
+            "market_only": _binary_probability_metrics(
+                validation_df.loc[validation_market_mask, "target_top3"],
+                validation_market_probabilities.loc[
+                    validation_market_mask,
+                    "market_top3_probability",
+                ],
+            ),
+            "market_blend": {
+                **_binary_probability_metrics(
+                    validation_df.loc[
+                        validation_market_mask,
+                        "target_top3",
+                    ],
+                    blend_alpha
+                    * validation_model_probabilities.loc[
+                        validation_market_mask
+                    ]
+                    + (1 - blend_alpha)
+                    * validation_market_probabilities.loc[
+                        validation_market_mask,
+                        "market_top3_probability",
+                    ],
+                ),
+                "alpha": blend_alpha,
+            },
+        }
+    else:
+        blend_alpha = 1.0
+        validation_blend_log_loss = None
+        validation_market_probability_metrics = {
+            "status": "no_complete_popularity_coverage",
+        }
+
+    test_payouts = load_payouts_for_races(test_df["race_id"])
+    metrics, predictions_df = evaluate_model(
+        model,
+        test_df,
+        feature_columns,
+        test_payouts,
+    )
     marketless_metrics, _ = evaluate_model(
         marketless_model,
         test_df,
         marketless_features,
         test_payouts,
+    )
+    test_market_probabilities = market_probability_model.predict_probabilities(
+        test_df
+    )
+    test_market_mask = test_market_probabilities[
+        "market_top3_probability"
+    ].notna()
+    test_model_probabilities = pd.Series(
+        calibrated_market_model.predict_proba(
+            test_df[feature_columns]
+        )[:, 1],
+        index=test_df.index,
+    )
+    test_marketless_probabilities = pd.Series(
+        calibrated_marketless_model.predict_proba(
+            test_df[marketless_features]
+        )[:, 1],
+        index=test_df.index,
+    )
+    test_blended_probabilities = pd.Series(
+        np.nan,
+        index=test_df.index,
+        name="blended_probability",
+    )
+    if blend_alpha == 1:
+        test_blended_probabilities.loc[:] = test_model_probabilities
+    else:
+        test_blended_probabilities.loc[test_market_mask] = (
+            blend_alpha * test_model_probabilities.loc[test_market_mask]
+            + (1 - blend_alpha)
+            * test_market_probabilities.loc[
+                test_market_mask,
+                "market_top3_probability",
+            ]
+        )
+    test_labels = test_df["target_top3"]
+    test_probability_metrics = {
+        "races_total": int(test_df["race_id"].nunique()),
+        "market_coverage_races": int(
+            test_df.loc[test_market_mask, "race_id"].nunique()
+        ),
+        "excluded_races": int(
+            test_df["race_id"].nunique()
+            - test_df.loc[test_market_mask, "race_id"].nunique()
+        ),
+        "horses_total": int(len(test_df)),
+        "market_coverage_horses": int(test_market_mask.sum()),
+        "excluded_horses": int((~test_market_mask).sum()),
+        "marketless_model_no_market": {
+            **_binary_probability_metrics(
+                test_labels,
+                test_marketless_probabilities,
+            ),
+            "alpha": 1.0,
+        },
+    }
+    if test_market_mask.any():
+        market_coverage_labels = test_labels.loc[test_market_mask]
+        test_probability_metrics.update(
+            {
+                "market_model": _binary_probability_metrics(
+                    market_coverage_labels,
+                    test_model_probabilities.loc[test_market_mask],
+                ),
+                "market_only": _binary_probability_metrics(
+                    market_coverage_labels,
+                    test_market_probabilities.loc[
+                        test_market_mask,
+                        "market_top3_probability",
+                    ],
+                ),
+                "market_blend": {
+                    **_binary_probability_metrics(
+                        market_coverage_labels,
+                        test_blended_probabilities.loc[test_market_mask],
+                    ),
+                    "alpha": blend_alpha,
+                },
+                "marketless_model_on_market_coverage": (
+                    _binary_probability_metrics(
+                        market_coverage_labels,
+                        test_marketless_probabilities.loc[
+                            test_market_mask
+                        ],
+                    )
+                ),
+            }
+        )
+        blend_metrics, _ = evaluate_model(
+            model,
+            test_df.loc[test_market_mask],
+            feature_columns,
+            test_payouts,
+            score_values=test_blended_probabilities.loc[
+                test_market_mask
+            ].to_numpy(),
+        )
+    else:
+        test_probability_metrics["status"] = (
+            "no_complete_popularity_coverage"
+        )
+        blend_metrics = None
+    predictions_df["calibrated_probability"] = (
+        test_model_probabilities.to_numpy()
+    )
+    predictions_df["market_win_probability"] = (
+        test_market_probabilities["market_win_probability"].to_numpy()
+    )
+    predictions_df["market_probability"] = (
+        test_market_probabilities["market_top3_probability"].to_numpy()
+    )
+    predictions_df["blended_probability"] = (
+        test_blended_probabilities.to_numpy()
+    )
+    predictions_df["marketless_probability"] = (
+        test_marketless_probabilities.to_numpy()
+    )
+    metrics["probability_metrics"] = {
+        "calibration": {
+            "method": "Platt scaling on raw LambdaRank scores",
+            "trained_on": "chronological validation predictions only",
+        },
+        "market_probability": {
+            "source": "popularity_implied",
+            "method": (
+                "training-only logistic regression on popularity "
+                "percentile and log field size; normalized P(win), then "
+                "exact Plackett-Luce top-three inclusion probabilities"
+            ),
+            "coverage_scope": (
+                "valid finished races within the configured training window"
+            ),
+            "training_period": {
+                "start": str(train_df["race_date"].min().date()),
+                "end": str(train_df["race_date"].max().date()),
+            },
+            "coverage_by_year": market_coverage_by_year(df),
+        },
+        "blend_alpha_selected_on_validation": blend_alpha,
+        "validation": {
+            "races_total": int(validation_df["race_id"].nunique()),
+            "races": int(
+                validation_df.loc[
+                    validation_market_mask,
+                    "race_id",
+                ].nunique()
+            ),
+            "excluded_races": int(
+                validation_df["race_id"].nunique()
+                - validation_df.loc[
+                    validation_market_mask,
+                    "race_id",
+                ].nunique()
+            ),
+            **validation_market_probability_metrics,
+            "blended_log_loss": validation_blend_log_loss,
+        },
+        "test": test_probability_metrics,
+    }
+    metrics["market_probability"] = metrics["probability_metrics"][
+        "market_probability"
+    ]
+    metrics["market_blend_ranking"] = (
+        {
+            "race_level_top3": blend_metrics["race_level_top3"],
+            "popularity_baseline": blend_metrics.get("popularity_baseline"),
+        }
+        if blend_metrics is not None
+        else {"status": "no_complete_popularity_coverage"}
     )
     walk_forward = walk_forward_evaluate(
         df,
@@ -856,13 +1322,30 @@ def main():
         years=TRAINING_WINDOW_YEARS
     )
     deployment_df = df.loc[df["race_date"].ge(deployment_start)].copy()
-    market_model = build_model(categorical_features, numeric_features)
-    _fit_ranker(market_model, deployment_df, feature_columns)
-    deployment_model = build_model(
+    deployment_market_model = build_model(
+        categorical_features,
+        numeric_features,
+    )
+    _fit_ranker(deployment_market_model, deployment_df, feature_columns)
+    deployment_marketless_model = build_model(
         marketless_categorical,
         marketless_numeric,
     )
-    _fit_ranker(deployment_model, deployment_df, marketless_features)
+    _fit_ranker(
+        deployment_marketless_model,
+        deployment_df,
+        marketless_features,
+    )
+    deployment_market_calibrated_model = SigmoidCalibratedModel(
+        deployment_market_model,
+        market_calibrator,
+        input_is_probability=False,
+    )
+    deployment_marketless_calibrated_model = SigmoidCalibratedModel(
+        deployment_marketless_model,
+        marketless_calibrator,
+        input_is_probability=False,
+    )
     metrics["validation"] = validation_metrics
     metrics["marketless_model"] = marketless_metrics
     metrics["walk_forward"] = walk_forward
@@ -885,13 +1368,22 @@ def main():
     predictions_path = OUTPUT_DIR / "test_predictions.csv"
     joblib.dump(
         {
-            "model": deployment_model,
+            "model": deployment_marketless_calibrated_model,
             "feature_columns": marketless_features,
             "categorical_features": marketless_categorical,
             "numeric_features": marketless_numeric,
             "target": "race-grouped top-three LambdaRank",
             "prediction_time": "before race start after weigh-in and market ranking",
             "market_features_excluded": True,
+            "market_probability_estimator": (
+                market_probability_model.estimator
+            ),
+            "market_blend_alpha": 1.0,
+            "calibration": {
+                "method": "Platt scaling on raw LambdaRank scores",
+                "trained_on": "chronological validation predictions",
+                "input_is_probability": False,
+            },
             "excluded_post_event_features": [
                 "finish",
                 "time",
@@ -904,15 +1396,32 @@ def main():
     )
     joblib.dump(
         {
-            "model": market_model,
+            "model": deployment_market_calibrated_model,
             "feature_columns": feature_columns,
             "categorical_features": categorical_features,
             "numeric_features": numeric_features,
             "target": "race-grouped top-three LambdaRank",
             "market_features_excluded": False,
+            "market_probability_estimator": (
+                market_probability_model.estimator
+            ),
+            "calibration": {
+                "method": "Platt scaling on raw LambdaRank scores",
+                "trained_on": "chronological validation predictions",
+                "input_is_probability": False,
+            },
+            "market_blend_alpha": blend_alpha,
         },
         OUTPUT_DIR / "top3_market_model.joblib",
     )
+    existing_metrics = (
+        json.loads(metrics_path.read_text(encoding="utf-8"))
+        if metrics_path.exists()
+        else {}
+    )
+    if not isinstance(existing_metrics, dict):
+        raise ValueError("既存metrics.jsonのトップレベルはJSON objectである必要があります。")
+    metrics = _merge_metrics_preserving_keys(existing_metrics, metrics)
     metrics_path.write_text(
         json.dumps(metrics, ensure_ascii=False, indent=2),
         encoding="utf-8",

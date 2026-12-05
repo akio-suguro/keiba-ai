@@ -1,16 +1,15 @@
 {
-  "model": "HistGradientBoostingClassifier",
+  "model": "LightGBM LambdaRank",
   "target": "finish <= 3",
   "sklearn_version": "1.9.1",
-  "test_horses": 18862,
-  "test_races": 1433,
-  "test_start_date": "2026-06-21",
-  "test_end_date": "2026-11-21",
+  "test_horses": 18825,
+  "test_races": 1421,
+  "test_start_date": "2026-05-24",
+  "test_end_date": "2026-10-18",
   "features": [
     "venue",
     "surface",
     "direction",
-    "race_name",
     "weather",
     "turf_condition",
     "dirt_condition",
@@ -37,7 +36,34 @@
     "jockey_prior_top3_rate",
     "trainer_prior_starts",
     "trainer_prior_win_rate",
-    "trainer_prior_top3_rate"
+    "trainer_prior_top3_rate",
+    "horse_recent_win_rate_5",
+    "horse_recent_top3_rate_5",
+    "jockey_recent_win_rate_5",
+    "jockey_recent_top3_rate_5",
+    "trainer_recent_win_rate_5",
+    "trainer_recent_top3_rate_5",
+    "horse_prior_days_since_last_start",
+    "horse_prior_time_seconds",
+    "horse_prior_last_3f",
+    "horse_prior_last_body_weight",
+    "horse_prior_body_weight_change",
+    "horse_surface_prior_top3_rate",
+    "horse_course_distance_prior_top3_rate",
+    "horse_course_distance_prior_starts",
+    "jockey_horse_prior_top3_rate",
+    "jockey_horse_prior_starts",
+    "race_name_prior_top3_rate",
+    "race_name_prior_starts",
+    "popularity_race_percentile",
+    "horse_prior_starts_race_percentile",
+    "horse_prior_win_rate_race_percentile",
+    "horse_prior_top3_rate_race_percentile",
+    "horse_recent_win_rate_5_race_percentile",
+    "horse_recent_top3_rate_5_race_percentile",
+    "horse_surface_prior_top3_rate_race_percentile",
+    "horse_course_distance_prior_top3_rate_race_percentile",
+    "jockey_horse_prior_top3_rate_race_percentile"
   ],
   "positive_rate_test": 0.22791856642985897,
   "accuracy_at_0_5": 0.8001272399533453,
@@ -73,49 +99,51 @@
   "roc_auc": 0.7988219307575845,
   "average_precision": 0.5349688700959523,
   "race_level_top3": {
-    "races": 1433,
+    "races": 1421,
     "excluded_races": 0,
-    "mean_correct_picks": 1.5910676901605025,
-    "precision_at_3": 0.5303558967201675,
-    "recall_at_3": 0.5303558967201675,
-    "race_with_any_top3_hit_rate": 0.9288206559665039,
-    "winner_hit_rate": 0.6769016050244243,
-    "exact_top3_set_rate": 0.0928122819260293
+    "mean_correct_picks": 1.5847994370161858,
+    "precision_at_3": 0.5282664790053953,
+    "recall_at_3": 0.5282664790053953,
+    "race_with_any_top3_hit_rate": 0.9289232934553132,
+    "winner_hit_rate": 0.6671358198451794,
+    "exact_top3_set_rate": 0.09429978888106967,
+    "ndcg_at_3": 0.5563359809364019
   },
   "race_level_top3_on_market_coverage": {
-    "races": 1365,
+    "races": 1358,
     "excluded_races": 0,
-    "mean_correct_picks": 1.5846153846153845,
-    "precision_at_3": 0.5282051282051282,
-    "recall_at_3": 0.5282051282051282,
-    "race_with_any_top3_hit_rate": 0.9267399267399268,
-    "winner_hit_rate": 0.6725274725274726,
-    "exact_top3_set_rate": 0.09157509157509157
+    "mean_correct_picks": 1.5780559646539027,
+    "precision_at_3": 0.5260186548846343,
+    "recall_at_3": 0.5260186548846343,
+    "race_with_any_top3_hit_rate": 0.927098674521355,
+    "winner_hit_rate": 0.6634756995581738,
+    "exact_top3_set_rate": 0.09204712812960236,
+    "ndcg_at_3": 0.553817489090283
   },
   "popularity_baseline": {
-    "races": 1365,
+    "races": 1358,
     "excluded_races": 0,
-    "mean_correct_picks": 1.5838827838827838,
-    "precision_at_3": 0.527960927960928,
-    "recall_at_3": 0.527960927960928,
-    "race_with_any_top3_hit_rate": 0.9252747252747253,
-    "winner_hit_rate": 0.6717948717948717,
-    "exact_top3_set_rate": 0.09230769230769231,
-    "excluded_incomplete_market_races": 68
+    "mean_correct_picks": 1.5832106038291605,
+    "precision_at_3": 0.5277368679430535,
+    "recall_at_3": 0.5277368679430535,
+    "race_with_any_top3_hit_rate": 0.9300441826215022,
+    "winner_hit_rate": 0.666421207658321,
+    "exact_top3_set_rate": 0.0898379970544919,
+    "excluded_incomplete_market_races": 63,
+    "ndcg_at_3": 0.5587459038621737
   },
   "validation": {
-    "model": "HistGradientBoostingClassifier",
+    "model": "LightGBM LambdaRank",
     "target": "finish <= 3",
     "sklearn_version": "1.9.1",
-    "test_horses": 21228,
-    "test_races": 1508,
-    "test_start_date": "2026-01-12",
-    "test_end_date": "2026-06-20",
+    "test_horses": 20464,
+    "test_races": 1447,
+    "test_start_date": "2025-12-21",
+    "test_end_date": "2026-05-23",
     "features": [
       "venue",
       "surface",
       "direction",
-      "race_name",
       "weather",
       "turf_condition",
       "dirt_condition",
@@ -142,7 +170,34 @@
       "jockey_prior_top3_rate",
       "trainer_prior_starts",
       "trainer_prior_win_rate",
-      "trainer_prior_top3_rate"
+      "trainer_prior_top3_rate",
+      "horse_recent_win_rate_5",
+      "horse_recent_top3_rate_5",
+      "jockey_recent_win_rate_5",
+      "jockey_recent_top3_rate_5",
+      "trainer_recent_win_rate_5",
+      "trainer_recent_top3_rate_5",
+      "horse_prior_days_since_last_start",
+      "horse_prior_time_seconds",
+      "horse_prior_last_3f",
+      "horse_prior_last_body_weight",
+      "horse_prior_body_weight_change",
+      "horse_surface_prior_top3_rate",
+      "horse_course_distance_prior_top3_rate",
+      "horse_course_distance_prior_starts",
+      "jockey_horse_prior_top3_rate",
+      "jockey_horse_prior_starts",
+      "race_name_prior_top3_rate",
+      "race_name_prior_starts",
+      "popularity_race_percentile",
+      "horse_prior_starts_race_percentile",
+      "horse_prior_win_rate_race_percentile",
+      "horse_prior_top3_rate_race_percentile",
+      "horse_recent_win_rate_5_race_percentile",
+      "horse_recent_top3_rate_5_race_percentile",
+      "horse_surface_prior_top3_rate_race_percentile",
+      "horse_course_distance_prior_top3_rate_race_percentile",
+      "jockey_horse_prior_top3_rate_race_percentile"
     ],
     "positive_rate_test": 0.21311475409836064,
     "accuracy_at_0_5": 0.8163745995854532,
@@ -178,42 +233,404 @@
     "roc_auc": 0.8191301286179964,
     "average_precision": 0.5403181601401851,
     "race_level_top3": {
-      "races": 1508,
+      "races": 1447,
       "excluded_races": 0,
-      "mean_correct_picks": 1.6074270557029178,
-      "precision_at_3": 0.5358090185676393,
-      "recall_at_3": 0.5358090185676393,
-      "race_with_any_top3_hit_rate": 0.9416445623342176,
-      "winner_hit_rate": 0.6432360742705571,
-      "exact_top3_set_rate": 0.10278514588859416
+      "mean_correct_picks": 1.6157567380787836,
+      "precision_at_3": 0.5385855793595946,
+      "recall_at_3": 0.5385855793595946,
+      "race_with_any_top3_hit_rate": 0.9467864547339323,
+      "winner_hit_rate": 0.6399447131997236,
+      "exact_top3_set_rate": 0.10020732550103663,
+      "ndcg_at_3": 0.5664004692274789
     },
     "race_level_top3_on_market_coverage": {
-      "races": 1438,
+      "races": 1377,
       "excluded_races": 0,
-      "mean_correct_picks": 1.599443671766342,
-      "precision_at_3": 0.5331478905887808,
-      "recall_at_3": 0.5331478905887808,
-      "race_with_any_top3_hit_rate": 0.9408901251738526,
-      "winner_hit_rate": 0.6418636995827538,
-      "exact_top3_set_rate": 0.09874826147426982
+      "mean_correct_picks": 1.6092955700798839,
+      "precision_at_3": 0.5364318566932946,
+      "recall_at_3": 0.5364318566932946,
+      "race_with_any_top3_hit_rate": 0.9462599854756718,
+      "winner_hit_rate": 0.6376180101670298,
+      "exact_top3_set_rate": 0.09658678286129267,
+      "ndcg_at_3": 0.5642339391865568
     },
     "popularity_baseline": {
-      "races": 1438,
+      "races": 1377,
       "excluded_races": 0,
-      "mean_correct_picks": 1.6015299026425591,
-      "precision_at_3": 0.5338433008808531,
-      "recall_at_3": 0.5338433008808531,
-      "race_with_any_top3_hit_rate": 0.9408901251738526,
-      "winner_hit_rate": 0.6425591098748261,
-      "exact_top3_set_rate": 0.10013908205841446,
-      "excluded_incomplete_market_races": 70
-    }
+      "mean_correct_picks": 1.6158315177923022,
+      "precision_at_3": 0.5386105059307673,
+      "recall_at_3": 0.5386105059307673,
+      "race_with_any_top3_hit_rate": 0.944081336238199,
+      "winner_hit_rate": 0.6456063907044299,
+      "exact_top3_set_rate": 0.09803921568627451,
+      "excluded_incomplete_market_races": 70,
+      "ndcg_at_3": 0.5687535532273738
+    },
+    "objective": "race-grouped NDCG@3",
+    "target_top3_prevalence": 0.21212861610633307
   },
   "split": {
-    "train_end": "2026-01-11",
-    "validation_start": "2026-01-12",
-    "validation_end": "2026-06-20",
-    "test_start": "2026-06-21"
+    "train_end": "2025-12-20",
+    "validation_start": "2025-12-21",
+    "validation_end": "2026-05-23",
+    "test_start": "2026-05-24"
   },
-  "deployment_model_trained_through": "2026-11-21"
+  "deployment_model_trained_through": "2026-10-18",
+  "objective": "race-grouped NDCG@3",
+  "target_top3_prevalence": 0.22645418326693226,
+  "payout_simulation": {
+    "単勝": {
+      "races": 1421,
+      "stake_yen": 142100,
+      "return_yen": 118970,
+      "net_yen": -23130,
+      "return_rate": 0.8372273047149894,
+      "coverage": 1.0,
+      "status": "computed"
+    },
+    "馬連": {
+      "races": 1421,
+      "stake_yen": 142100,
+      "return_yen": 116670,
+      "net_yen": -25430,
+      "return_rate": 0.8210415200562984,
+      "coverage": 1.0,
+      "status": "computed"
+    },
+    "3連複": {
+      "races": 1421,
+      "stake_yen": 142100,
+      "return_yen": 120990,
+      "net_yen": -21110,
+      "return_rate": 0.8514426460239268,
+      "coverage": 1.0,
+      "status": "computed"
+    }
+  },
+  "probability_metrics": {
+    "calibration": {
+      "method": "Platt scaling on raw LambdaRank scores",
+      "trained_on": "chronological validation predictions only"
+    },
+    "market_probability": {
+      "source": "popularity_implied",
+      "method": "training-only logistic regression on popularity percentile and log field size; normalized P(win), then exact Plackett-Luce top-three inclusion probabilities",
+      "training_period": {
+        "start": "2024-01-06",
+        "end": "2025-12-20"
+      },
+      "coverage_by_year": {
+        "2024": {
+          "horses": 46109,
+          "races": 3409,
+          "odds_nonnull": 0,
+          "popularity_nonnull": 45902,
+          "odds_complete_races": 0,
+          "popularity_complete_races": 3212,
+          "popularity_valid_races": 3203
+        },
+        "2025": {
+          "horses": 47092,
+          "races": 3427,
+          "odds_nonnull": 0,
+          "popularity_nonnull": 46902,
+          "odds_complete_races": 0,
+          "popularity_complete_races": 3247,
+          "popularity_valid_races": 3243
+        },
+        "2026": {
+          "horses": 38070,
+          "races": 2786,
+          "odds_nonnull": 0,
+          "popularity_nonnull": 37938,
+          "odds_complete_races": 0,
+          "popularity_complete_races": 2662,
+          "popularity_valid_races": 2656
+        }
+      }
+    },
+    "blend_alpha_selected_on_validation": 0.56,
+    "validation": {
+      "races_total": 1447,
+      "races": 1377,
+      "excluded_races": 70,
+      "market_model": {
+        "horses": 19538,
+        "log_loss": 0.400467458257322,
+        "brier_score": 0.12830545992258907
+      },
+      "market_only": {
+        "horses": 19538,
+        "log_loss": 0.4025149183271561,
+        "brier_score": 0.12821767968321943
+      },
+      "market_blend": {
+        "horses": 19538,
+        "log_loss": 0.3983509145821373,
+        "brier_score": 0.1272747385236431,
+        "alpha": 0.56
+      },
+      "blended_log_loss": 0.3983509145821373
+    },
+    "test": {
+      "races_total": 1421,
+      "market_coverage_races": 1358,
+      "excluded_races": 63,
+      "horses_total": 18825,
+      "market_coverage_horses": 18047,
+      "excluded_horses": 778,
+      "marketless_model_no_market": {
+        "horses": 18825,
+        "log_loss": 0.4704822382500487,
+        "brier_score": 0.15254365357385802,
+        "alpha": 1.0
+      },
+      "market_model": {
+        "horses": 18047,
+        "log_loss": 0.43301184848549557,
+        "brier_score": 0.13951093166299644
+      },
+      "market_only": {
+        "horses": 18047,
+        "log_loss": 0.43482339105484935,
+        "brier_score": 0.1392688195927582
+      },
+      "market_blend": {
+        "horses": 18047,
+        "log_loss": 0.4297806178867408,
+        "brier_score": 0.13798609794179043,
+        "alpha": 0.56
+      },
+      "marketless_model_on_market_coverage": {
+        "horses": 18047,
+        "log_loss": 0.469935642537941,
+        "brier_score": 0.15231798154412368
+      }
+    }
+  },
+  "market_probability": {
+    "source": "popularity_implied",
+    "method": "training-only logistic regression on popularity percentile and log field size; normalized P(win), then exact Plackett-Luce top-three inclusion probabilities",
+    "training_period": {
+      "start": "2024-01-06",
+      "end": "2025-12-20"
+    },
+    "coverage_by_year": {
+      "2024": {
+        "horses": 46109,
+        "races": 3409,
+        "odds_nonnull": 0,
+        "popularity_nonnull": 45902,
+        "odds_complete_races": 0,
+        "popularity_complete_races": 3212,
+        "popularity_valid_races": 3203
+      },
+      "2025": {
+        "horses": 47092,
+        "races": 3427,
+        "odds_nonnull": 0,
+        "popularity_nonnull": 46902,
+        "odds_complete_races": 0,
+        "popularity_complete_races": 3247,
+        "popularity_valid_races": 3243
+      },
+      "2026": {
+        "horses": 38070,
+        "races": 2786,
+        "odds_nonnull": 0,
+        "popularity_nonnull": 37938,
+        "odds_complete_races": 0,
+        "popularity_complete_races": 2662,
+        "popularity_valid_races": 2656
+      }
+    }
+  },
+  "market_blend_ranking": {
+    "race_level_top3": {
+      "races": 1358,
+      "excluded_races": 0,
+      "mean_correct_picks": 1.5824742268041236,
+      "precision_at_3": 0.5274914089347079,
+      "recall_at_3": 0.5274914089347079,
+      "race_with_any_top3_hit_rate": 0.9293078055964654,
+      "winner_hit_rate": 0.6656848306332842,
+      "exact_top3_set_rate": 0.0898379970544919,
+      "ndcg_at_3": 0.557087907841747
+    },
+    "popularity_baseline": {
+      "races": 1358,
+      "excluded_races": 0,
+      "mean_correct_picks": 1.5832106038291605,
+      "precision_at_3": 0.5277368679430535,
+      "recall_at_3": 0.5277368679430535,
+      "race_with_any_top3_hit_rate": 0.9300441826215022,
+      "winner_hit_rate": 0.666421207658321,
+      "exact_top3_set_rate": 0.0898379970544919,
+      "ndcg_at_3": 0.5587459038621737,
+      "excluded_incomplete_market_races": 0
+    }
+  },
+  "marketless_model": {
+    "model": "LightGBM LambdaRank",
+    "objective": "race-grouped NDCG@3",
+    "sklearn_version": "1.9.1",
+    "test_horses": 18825,
+    "test_races": 1421,
+    "test_start_date": "2026-05-24",
+    "test_end_date": "2026-10-18",
+    "features": [
+      "venue",
+      "surface",
+      "direction",
+      "weather",
+      "turf_condition",
+      "dirt_condition",
+      "race_grade",
+      "race_conditions",
+      "sex",
+      "jockey",
+      "trainer",
+      "distance_m",
+      "race_number",
+      "start_minutes",
+      "frame",
+      "horse_number",
+      "age",
+      "weight",
+      "body_weight",
+      "weight_change",
+      "horse_prior_starts",
+      "horse_prior_win_rate",
+      "horse_prior_top3_rate",
+      "jockey_prior_starts",
+      "jockey_prior_win_rate",
+      "jockey_prior_top3_rate",
+      "trainer_prior_starts",
+      "trainer_prior_win_rate",
+      "trainer_prior_top3_rate",
+      "horse_recent_win_rate_5",
+      "horse_recent_top3_rate_5",
+      "jockey_recent_win_rate_5",
+      "jockey_recent_top3_rate_5",
+      "trainer_recent_win_rate_5",
+      "trainer_recent_top3_rate_5",
+      "horse_prior_days_since_last_start",
+      "horse_prior_time_seconds",
+      "horse_prior_last_3f",
+      "horse_prior_last_body_weight",
+      "horse_prior_body_weight_change",
+      "horse_surface_prior_top3_rate",
+      "horse_course_distance_prior_top3_rate",
+      "horse_course_distance_prior_starts",
+      "jockey_horse_prior_top3_rate",
+      "jockey_horse_prior_starts",
+      "race_name_prior_top3_rate",
+      "race_name_prior_starts",
+      "horse_prior_starts_race_percentile",
+      "horse_prior_win_rate_race_percentile",
+      "horse_prior_top3_rate_race_percentile",
+      "horse_recent_win_rate_5_race_percentile",
+      "horse_recent_top3_rate_5_race_percentile",
+      "horse_surface_prior_top3_rate_race_percentile",
+      "horse_course_distance_prior_top3_rate_race_percentile",
+      "jockey_horse_prior_top3_rate_race_percentile"
+    ],
+    "race_level_top3": {
+      "races": 1421,
+      "excluded_races": 0,
+      "mean_correct_picks": 1.4271639690358902,
+      "precision_at_3": 0.4757213230119634,
+      "recall_at_3": 0.4757213230119634,
+      "race_with_any_top3_hit_rate": 0.8838845883180858,
+      "winner_hit_rate": 0.5826882477128783,
+      "exact_top3_set_rate": 0.06896551724137931,
+      "ndcg_at_3": 0.4955517137360862
+    },
+    "target_top3_prevalence": 0.22645418326693226,
+    "race_level_top3_on_market_coverage": {
+      "races": 1358,
+      "excluded_races": 0,
+      "mean_correct_picks": 1.4212076583210604,
+      "precision_at_3": 0.4737358861070201,
+      "recall_at_3": 0.4737358861070201,
+      "race_with_any_top3_hit_rate": 0.8829160530191458,
+      "winner_hit_rate": 0.5795287187039765,
+      "exact_top3_set_rate": 0.06701030927835051,
+      "ndcg_at_3": 0.49346735898367494
+    },
+    "popularity_baseline": {
+      "races": 1358,
+      "excluded_races": 0,
+      "mean_correct_picks": 1.5832106038291605,
+      "precision_at_3": 0.5277368679430535,
+      "recall_at_3": 0.5277368679430535,
+      "race_with_any_top3_hit_rate": 0.9300441826215022,
+      "winner_hit_rate": 0.666421207658321,
+      "exact_top3_set_rate": 0.0898379970544919,
+      "ndcg_at_3": 0.5587459038621737,
+      "excluded_incomplete_market_races": 63
+    },
+    "payout_simulation": {
+      "単勝": {
+        "races": 1421,
+        "stake_yen": 142100,
+        "return_yen": 95470,
+        "net_yen": -46630,
+        "return_rate": 0.6718508092892329,
+        "coverage": 1.0,
+        "status": "computed"
+      },
+      "馬連": {
+        "races": 1421,
+        "stake_yen": 142100,
+        "return_yen": 118350,
+        "net_yen": -23750,
+        "return_rate": 0.8328641801548206,
+        "coverage": 1.0,
+        "status": "computed"
+      },
+      "3連複": {
+        "races": 1421,
+        "stake_yen": 142100,
+        "return_yen": 146670,
+        "net_yen": 4570,
+        "return_rate": 1.0321604503870514,
+        "coverage": 1.0,
+        "status": "computed"
+      }
+    }
+  },
+  "walk_forward": [
+    {
+      "train_until": "2024-12-28",
+      "test_year": 2025,
+      "races": 3427,
+      "excluded_races": 0,
+      "mean_correct_picks": 1.3705865188211264,
+      "precision_at_3": 0.45686217294037545,
+      "recall_at_3": 0.45686217294037545,
+      "race_with_any_top3_hit_rate": 0.8818208345491684,
+      "winner_hit_rate": 0.5447913627079078,
+      "exact_top3_set_rate": 0.05135687189962066,
+      "ndcg_at_3": 0.4810570093172557
+    },
+    {
+      "train_until": "2025-12-28",
+      "test_year": 2026,
+      "races": 2786,
+      "excluded_races": 0,
+      "mean_correct_picks": 1.4095477386934674,
+      "precision_at_3": 0.46984924623115576,
+      "recall_at_3": 0.46984924623115576,
+      "race_with_any_top3_hit_rate": 0.8876525484565686,
+      "winner_hit_rate": 0.5585068198133525,
+      "exact_top3_set_rate": 0.06389088298636038,
+      "ndcg_at_3": 0.49443183414099945
+    }
+  ],
+  "training_window": {
+    "years": 5,
+    "start": "2021-10-18",
+    "end": "2026-10-18"
+  }
 }

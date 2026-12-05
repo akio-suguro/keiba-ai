@@ -583,6 +583,7 @@ class SaveRaceDeduplicationTests(unittest.TestCase):
                 "finish": None,
                 "horse_number": number,
                 "horse_name": f"Horse {number}",
+                "odds": float(number * 2),
             }
             for number in range(1, 6)
         ]
@@ -605,11 +606,26 @@ class SaveRaceDeduplicationTests(unittest.TestCase):
                 ),
             }
             result_horses = [
-                {**horse, "finish": number}
+                {**horse, "finish": number, "odds": None}
                 for number, horse in enumerate(horses, start=1)
             ]
             crawl_jra.save_race(conn, result_race, result_horses, [])
 
+            stored_odds = conn.execute(
+                """
+                SELECT horse_number, odds
+                FROM horses
+                WHERE race_id = (
+                    SELECT id FROM races WHERE race_date = ?
+                )
+                ORDER BY horse_number
+                """,
+                ("2026-10-24",),
+            ).fetchall()
+            stored_odds = [
+                (row["horse_number"], row["odds"])
+                for row in stored_odds
+            ]
             self.assertTrue(
                 crawl_jra.race_result_already_saved(
                     conn,
@@ -618,6 +634,10 @@ class SaveRaceDeduplicationTests(unittest.TestCase):
             )
             self.assertTrue(crawl_jra.race_has_results(conn, entry_cname))
 
+        self.assertEqual(
+            stored_odds,
+            [(number, float(number * 2)) for number in range(1, 6)],
+        )
 
 class UnconfirmedRaceTests(unittest.TestCase):
     def test_unconfirmed_current_day_result_is_skipped_without_error_record(self):
