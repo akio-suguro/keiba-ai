@@ -25,6 +25,7 @@ if __package__:
     )
     from .model_features import (
         HISTORICAL_FEATURE_COLUMNS,
+        PACE_FEATURE_COLUMNS,
         add_race_name_history_features,
         add_race_relative_features,
         add_historical_performance_features,
@@ -37,6 +38,7 @@ else:
     )
     from model_features import (
         HISTORICAL_FEATURE_COLUMNS,
+        PACE_FEATURE_COLUMNS,
         add_race_name_history_features,
         add_race_relative_features,
         add_historical_performance_features,
@@ -97,6 +99,7 @@ HORSE_FEATURES = (
     "popularity",
     "odds",
     "horse_mark",
+    "corner_order",
 )
 
 
@@ -1442,6 +1445,17 @@ def walk_forward_evaluate(
 
 
 def main():
+    metrics_path = OUTPUT_DIR / "metrics.json"
+    existing_metrics = (
+        json.loads(metrics_path.read_text(encoding="utf-8"))
+        if metrics_path.exists()
+        else {}
+    )
+    if not isinstance(existing_metrics, dict):
+        raise ValueError(
+            "既存metrics.jsonのトップレベルはJSON objectである必要があります。"
+        )
+
     print("===== データ読み込み =====")
     df, feature_columns, categorical_features, numeric_features = load_data()
     latest_date = df["race_date"].max().normalize()
@@ -1825,6 +1839,53 @@ def main():
         marketless_categorical,
         marketless_numeric,
     )
+    baseline_walk_forward = existing_metrics.get(
+        "walk_forward_without_pace"
+    )
+    if not isinstance(baseline_walk_forward, list):
+        baseline_walk_forward = existing_metrics.get("walk_forward")
+    if not isinstance(baseline_walk_forward, list):
+        baseline_numeric = [
+            name
+            for name in marketless_numeric
+            if name not in PACE_FEATURE_COLUMNS
+        ]
+        baseline_walk_forward = walk_forward_evaluate(
+            df,
+            marketless_categorical,
+            baseline_numeric,
+        )
+        baseline_source = "computed_with_pace_features_excluded"
+    else:
+        baseline_source = "metrics.json_before_pace_feature_evaluation"
+    baseline_by_year = {
+        row["test_year"]: row
+        for row in baseline_walk_forward
+        if isinstance(row, dict) and "test_year" in row
+    }
+    pace_comparison = []
+    for row in walk_forward:
+        baseline = baseline_by_year.get(row["test_year"])
+        if baseline is None:
+            continue
+        pace_comparison.append(
+            {
+                "test_year": row["test_year"],
+                "baseline_mean_correct_picks": baseline.get(
+                    "mean_correct_picks"
+                ),
+                "pace_mean_correct_picks": row["mean_correct_picks"],
+                "mean_correct_picks_delta": (
+                    row["mean_correct_picks"]
+                    - baseline["mean_correct_picks"]
+                ),
+                "baseline_ndcg_at_3": baseline.get("ndcg_at_3"),
+                "pace_ndcg_at_3": row["ndcg_at_3"],
+                "ndcg_at_3_delta": (
+                    row["ndcg_at_3"] - baseline["ndcg_at_3"]
+                ),
+            }
+        )
     deployment_start = df["race_date"].max().normalize() - pd.DateOffset(
         years=TRAINING_WINDOW_YEARS
     )
@@ -1856,6 +1917,44 @@ def main():
     metrics["validation"] = validation_metrics
     metrics["marketless_model"] = marketless_metrics
     metrics["walk_forward"] = walk_forward
+    metrics["walk_forward_without_pace"] = baseline_walk_forward
+    metrics["pace_feature_evaluation"] = {
+        "features": PACE_FEATURE_COLUMNS,
+        "baseline_source": baseline_source,
+        "design": {
+            "corner_order": (
+                "parse whitespace-separated placements; use first and last "
+                "placement"
+            ),
+            "position_percentile": (
+                "(field_size - placement) / (field_size - 1), where 1 is "
+                "the front"
+            ),
+            "closing_kick": (
+                "last-3f speed percentile minus first-corner position "
+                "percentile; positive indicates late improvement"
+            ),
+            "recent_form": (
+                "simple mean across up to five prior race dates only"
+            ),
+            "pace_pressure": (
+                "count runners with recent first-corner percentile >= 0.75"
+            ),
+            "lone_front_runner": (
+                "top early-position percentile >= 0.75 and gap to second "
+                "runner >= 0.20"
+            ),
+        },
+        "walk_forward_comparison": pace_comparison,
+        "not_worse_on_all_folds": (
+            bool(pace_comparison)
+            and all(
+                row["mean_correct_picks_delta"] >= 0
+                and row["ndcg_at_3_delta"] >= 0
+                for row in pace_comparison
+            )
+        ),
+    }
     metrics["split"] = {
         "train_end": str(train_df["race_date"].max().date()),
         "validation_start": str(validation_start.date()),
@@ -1871,7 +1970,6 @@ def main():
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     model_path = OUTPUT_DIR / "top3_model.joblib"
-    metrics_path = OUTPUT_DIR / "metrics.json"
     predictions_path = OUTPUT_DIR / "test_predictions.csv"
     joblib.dump(
         {
@@ -1921,13 +2019,6 @@ def main():
         },
         OUTPUT_DIR / "top3_market_model.joblib",
     )
-    existing_metrics = (
-        json.loads(metrics_path.read_text(encoding="utf-8"))
-        if metrics_path.exists()
-        else {}
-    )
-    if not isinstance(existing_metrics, dict):
-        raise ValueError("既存metrics.jsonのトップレベルはJSON objectである必要があります。")
     metrics = _merge_metrics_preserving_keys(existing_metrics, metrics)
     metrics_path.write_text(
         json.dumps(metrics, ensure_ascii=False, indent=2),

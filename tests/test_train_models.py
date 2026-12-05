@@ -15,6 +15,128 @@ from scripts import model_features, train_model, train_upset_model
 
 
 class HistoricalFeatureTests(unittest.TestCase):
+    def test_pace_features_use_prior_five_runs_and_ignore_target_results(self):
+        first_corner_by_horse = {
+            "Horse A": [1, 2, 3, 4, 1],
+            "Horse B": [1, 1, 1, 1, 1],
+            "Horse C": [3, 3, 3, 3, 3],
+            "Horse D": [4, 4, 4, 4, 4],
+        }
+        last_corner_by_horse = {
+            "Horse A": [2, 3, 2, 1, 1],
+            "Horse B": [1, 1, 1, 1, 1],
+            "Horse C": [3, 3, 3, 3, 3],
+            "Horse D": [4, 4, 4, 4, 4],
+        }
+        historical_rows = []
+        for race_number in range(5):
+            for horse_index, horse_name in enumerate(first_corner_by_horse):
+                first_corner = first_corner_by_horse[horse_name][race_number]
+                last_corner = last_corner_by_horse[horse_name][race_number]
+                historical_rows.append(
+                    {
+                        "race_id": race_number + 1,
+                        "race_date": f"2020-01-0{race_number + 1}",
+                        "finish": horse_index + 1,
+                        "horse_number": horse_index + 1,
+                        "horse_name": horse_name,
+                        "sex_age": "牡4",
+                        "jockey": f"Jockey {horse_name}",
+                        "trainer": f"Trainer {horse_name}",
+                        "corner_order": (
+                            f"{first_corner} {last_corner} {last_corner}"
+                        ),
+                        "last_3f": 35 - horse_index,
+                        "surface": "芝",
+                        "distance_m": 1600,
+                    }
+                )
+        history = pd.DataFrame(historical_rows)
+        upcoming_horses = pd.DataFrame(
+            [
+                {
+                    "horse_number": horse_index + 1,
+                    "horse_name": horse_name,
+                    "sex_age": "牡4",
+                    "jockey": f"Jockey {horse_name}",
+                    "trainer": f"Trainer {horse_name}",
+                    "corner_order": None,
+                    "last_3f": np.nan,
+                }
+                for horse_index, horse_name in enumerate(first_corner_by_horse)
+            ]
+        )
+        race = {
+            "id": 6,
+            "race_date": "2020-01-06",
+            "race_name": "Pace Test",
+            "venue": "Tokyo",
+            "surface": "芝",
+            "distance_m": 1600,
+            "race_number": 1,
+            "start_time": "10:00",
+        }
+
+        prediction_rows = model_features.make_prediction_feature_rows(
+            race,
+            upcoming_horses,
+            history,
+        )
+
+        self.assertAlmostEqual(
+            prediction_rows.loc[0, "horse_recent_early_position_percentile_5"],
+            0.6,
+        )
+        self.assertAlmostEqual(
+            prediction_rows.loc[
+                0,
+                "horse_recent_last_corner_position_percentile_5",
+            ],
+            11 / 15,
+        )
+        self.assertEqual(prediction_rows["race_early_speed_count"].tolist(), [1] * 4)
+        self.assertTrue(
+            prediction_rows["race_lone_front_runner"].eq(1).all()
+        )
+        self.assertAlmostEqual(
+            prediction_rows.loc[0, "horse_early_position_x_pace_pressure"],
+            0.6,
+        )
+
+        target_entries = upcoming_horses.copy()
+        target_entries["race_id"] = 6
+        target_entries["race_date"] = "2020-01-06"
+        target_entries["finish"] = np.nan
+        target_entries["surface"] = "芝"
+        target_entries["distance_m"] = 1600
+        baseline_features = model_features.add_historical_performance_features(
+            pd.concat([history, target_entries], ignore_index=True)
+        )
+        corrupted_target = target_entries.copy()
+        corrupted_target["finish"] = [1, 2, 3, 4]
+        corrupted_target["corner_order"] = "4 4 4 4"
+        corrupted_target["last_3f"] = 20
+        corrupted_features = model_features.add_historical_performance_features(
+            pd.concat([history, corrupted_target], ignore_index=True)
+        )
+        baseline_target = baseline_features.loc[
+            baseline_features["race_id"].eq(6),
+            model_features.PACE_FEATURE_COLUMNS,
+        ].reset_index(drop=True)
+        corrupted_target_features = corrupted_features.loc[
+            corrupted_features["race_id"].eq(6),
+            model_features.PACE_FEATURE_COLUMNS,
+        ].reset_index(drop=True)
+        pd.testing.assert_frame_equal(
+            baseline_target,
+            corrupted_target_features,
+            check_dtype=False,
+        )
+        self.assertAlmostEqual(
+            baseline_target.loc[0, "horse_recent_closing_kick_5"],
+            -0.6,
+        )
+
     def test_uses_only_results_from_earlier_dates(self):
         horses = pd.DataFrame(
             [

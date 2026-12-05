@@ -4,6 +4,16 @@ import numpy as np
 import pandas as pd
 
 
+PACE_FEATURE_COLUMNS = [
+    "horse_recent_early_position_percentile_5",
+    "horse_recent_last_corner_position_percentile_5",
+    "horse_recent_closing_kick_5",
+    "race_early_speed_count",
+    "race_front_runner_gap",
+    "race_lone_front_runner",
+    "horse_early_position_x_pace_pressure",
+]
+
 HISTORICAL_FEATURE_COLUMNS = [
     f"{entity}_prior_{metric}"
     for entity in ("horse", "jockey", "trainer")
@@ -25,7 +35,76 @@ HISTORICAL_FEATURE_COLUMNS = [
     "jockey_horse_prior_starts",
     "race_name_prior_top3_rate",
     "race_name_prior_starts",
+    *PACE_FEATURE_COLUMNS,
 ]
+
+
+def _parse_corner_order(value) -> tuple[int, ...] | None:
+    if value is None or pd.isna(value):
+        return None
+    parts = str(value).strip().split()
+    if not parts or any(not part.isascii() or not part.isdigit() for part in parts):
+        return None
+    positions = tuple(int(part) for part in parts)
+    if any(position < 1 for position in positions):
+        return None
+    return positions
+
+
+def _add_race_pace_features(frame: pd.DataFrame) -> pd.DataFrame:
+    result = frame.copy()
+    early_column = "horse_recent_early_position_percentile_5"
+    if early_column not in result.columns:
+        result[early_column] = np.nan
+    early = pd.to_numeric(result[early_column], errors="coerce")
+
+    result["race_early_speed_count"] = 0.0
+    result["race_front_runner_gap"] = np.nan
+    result["race_lone_front_runner"] = 0.0
+    result["horse_early_position_x_pace_pressure"] = np.nan
+    if "race_id" not in result.columns:
+        return result
+
+    race_pressure = {}
+    race_gap = {}
+    race_lone_front = {}
+    race_ids = result["race_id"]
+    for race_id, positions in result.loc[race_ids.notna()].groupby(
+        "race_id",
+        sort=False,
+    ):
+        scores = pd.to_numeric(
+            positions[early_column],
+            errors="coerce",
+        ).dropna()
+        if scores.empty:
+            race_pressure[race_id] = 0
+            race_gap[race_id] = np.nan
+            race_lone_front[race_id] = 0
+            continue
+        race_pressure[race_id] = int(scores.ge(0.75).sum())
+        ordered_scores = scores.sort_values(ascending=False).to_numpy()
+        gap = (
+            float(ordered_scores[0] - ordered_scores[1])
+            if len(ordered_scores) >= 2
+            else np.nan
+        )
+        race_gap[race_id] = gap
+        race_lone_front[race_id] = int(
+            ordered_scores[0] >= 0.75
+            and pd.notna(gap)
+            and gap >= 0.2
+        )
+
+    result["race_early_speed_count"] = race_ids.map(race_pressure).fillna(0)
+    result["race_front_runner_gap"] = race_ids.map(race_gap)
+    result["race_lone_front_runner"] = race_ids.map(
+        race_lone_front
+    ).fillna(0)
+    result["horse_early_position_x_pace_pressure"] = (
+        early * result["race_early_speed_count"]
+    )
+    return result
 
 
 def add_historical_performance_features(
@@ -73,7 +152,13 @@ def add_historical_performance_features(
         if entity == "horse":
             history_columns.extend(
                 name
-                for name in ("time", "last_3f", "body_weight")
+                for name in (
+                    "time",
+                    "last_3f",
+                    "body_weight",
+                    "race_id",
+                    "corner_order",
+                )
                 if name in result.columns
             )
         history = result.loc[
@@ -83,6 +168,72 @@ def add_historical_performance_features(
             & result["finish"].ge(1),
             history_columns,
         ].copy()
+        if entity == "horse" and {
+            "race_id",
+            "corner_order",
+        }.issubset(history.columns):
+            field_sizes = (
+                result.loc[result["race_id"].notna()]
+                .groupby("race_id", sort=False)
+                .size()
+            )
+            history["__field_size"] = history["race_id"].map(field_sizes)
+            parsed_corners = history["corner_order"].map(
+                _parse_corner_order
+            )
+            history["__first_corner_position"] = parsed_corners.map(
+                lambda corners: corners[0] if corners else np.nan
+            )
+            history["__last_corner_position"] = parsed_corners.map(
+                lambda corners: corners[-1] if corners else np.nan
+            )
+            for source, feature in (
+                (
+                    "__first_corner_position",
+                    "__early_position_percentile",
+                ),
+                (
+                    "__last_corner_position",
+                    "__last_corner_position_percentile",
+                ),
+            ):
+                position = pd.to_numeric(history[source], errors="coerce")
+                field_size = pd.to_numeric(
+                    history["__field_size"],
+                    errors="coerce",
+                )
+                valid = (
+                    position.ge(1)
+                    & position.le(field_size)
+                    & field_size.ge(2)
+                )
+                history[feature] = (
+                    (field_size - position) / (field_size - 1)
+                ).where(valid)
+            if "last_3f" in history.columns:
+                history["last_3f"] = pd.to_numeric(
+                    history["last_3f"],
+                    errors="coerce",
+                )
+                last_3f_rank = history.groupby(
+                    "race_id",
+                    sort=False,
+                )["last_3f"].rank(
+                    method="average",
+                    ascending=True,
+                )
+                last_3f_count = history.groupby(
+                    "race_id",
+                    sort=False,
+                )["last_3f"].transform("count")
+                closing_speed_percentile = (
+                    (last_3f_count - last_3f_rank)
+                    / (last_3f_count - 1)
+                ).where(last_3f_count.ge(2))
+                history["__closing_kick"] = (
+                    closing_speed_percentile
+                    - history["__early_position_percentile"]
+                )
         history["__win"] = history["finish"].eq(1).astype(int)
         history["__top3"] = history["finish"].le(3).astype(int)
 
@@ -113,6 +264,16 @@ def add_historical_performance_features(
                     "__time_seconds",
                     "last",
                 )
+            for source, aggregate in (
+                ("__early_position_percentile", "__last_early_position"),
+                (
+                    "__last_corner_position_percentile",
+                    "__last_final_corner_position",
+                ),
+                ("__closing_kick", "__last_closing_kick"),
+            ):
+                if source in history.columns:
+                    aggregations[aggregate] = (source, "mean")
         daily_counts = history.groupby(
             [column, "race_date"],
             as_index=False,
@@ -207,6 +368,31 @@ def add_historical_performance_features(
                     "__last_time_seconds"
                 ].shift()
                 lookup_columns.append("horse_prior_time_seconds")
+            for source, feature in (
+                (
+                    "__last_early_position",
+                    "horse_recent_early_position_percentile_5",
+                ),
+                (
+                    "__last_final_corner_position",
+                    "horse_recent_last_corner_position_percentile_5",
+                ),
+                ("__last_closing_kick", "horse_recent_closing_kick_5"),
+            ):
+                if source in daily.columns:
+                    daily[feature] = daily.groupby(
+                        column,
+                        sort=False,
+                        observed=True,
+                    )[source].transform(
+                        lambda values: values.shift().rolling(
+                            window=5,
+                            min_periods=1,
+                        ).mean()
+                    )
+                else:
+                    daily[feature] = np.nan
+                lookup_columns.append(feature)
             lookup_columns.append("horse_prior_days_since_last_start")
         result = result.merge(
             daily[lookup_columns],
@@ -226,9 +412,10 @@ def add_historical_performance_features(
             current_weight - result["horse_prior_last_body_weight"]
         )
 
-    return add_contextual_history_features(
+    result = add_contextual_history_features(
         result.drop(columns=[row_order]).reset_index(drop=True)
     )
+    return _add_race_pace_features(result)
 
 
 def _add_prior_group_rates(
