@@ -21,6 +21,9 @@ from sklearn.preprocessing import OneHotEncoder
 if __package__:
     from .model_calibration import (
         PopularityMarketProbabilityModel,
+        OddsMarketProbabilityModel,
+        IsotonicProbabilityCalibrator,
+        TemperatureScalingCalibrator,
         SigmoidCalibratedModel,
     )
     from .model_features import (
@@ -34,6 +37,9 @@ if __package__:
 else:
     from model_calibration import (
         PopularityMarketProbabilityModel,
+        OddsMarketProbabilityModel,
+        IsotonicProbabilityCalibrator,
+        TemperatureScalingCalibrator,
         SigmoidCalibratedModel,
     )
     from model_features import (
@@ -595,6 +601,34 @@ def market_coverage_by_year(frame: pd.DataFrame) -> dict[str, dict[str, int]]:
     }
 
 
+def _hybrid_market_probabilities(
+    frame: pd.DataFrame,
+    popularity_probabilities: pd.DataFrame,
+) -> pd.DataFrame:
+    """Use odds probabilities for complete races; otherwise keep popularity."""
+    odds_probabilities = OddsMarketProbabilityModel.predict_probabilities(frame)
+    result = popularity_probabilities.copy()
+    odds_valid = odds_probabilities["market_top3_probability"].notna()
+    result.loc[odds_valid, "market_win_probability"] = (
+        odds_probabilities.loc[
+            odds_valid,
+            "market_win_probability",
+        ].to_numpy()
+    )
+    result.loc[odds_valid, "market_top3_probability"] = (
+        odds_probabilities.loc[
+            odds_valid,
+            "market_top3_probability",
+        ].to_numpy()
+    )
+    result["source"] = np.where(
+        odds_valid,
+        "odds",
+        "popularity_implied",
+    )
+    return result
+
+
 def _choose_blend_alpha(
     labels: pd.Series,
     model_probabilities: pd.Series,
@@ -656,6 +690,150 @@ def _merge_metrics_preserving_keys(
         else:
             merged[key] = value
     return merged
+
+
+def _bootstrap_confidence_intervals(
+    frame: pd.DataFrame,
+    *,
+    model_score_column: str,
+    baseline_score_column: str,
+    model_probability_column: str,
+    market_probability_column: str,
+    repetitions: int = 1000,
+    seed: int = RANDOM_STATE,
+) -> dict:
+    """Race-cluster and calendar-day bootstrap paired differences."""
+    frame = frame.copy()
+    frame["race_date"] = pd.to_datetime(frame["race_date"], errors="coerce")
+    race_diffs = []
+    for _, group in frame.groupby("race_id", sort=False):
+        actual = pd.to_numeric(group["finish"], errors="coerce").isin([1, 2, 3])
+        model_scores = pd.to_numeric(
+            group[model_score_column],
+            errors="coerce",
+        )
+        baseline_scores = pd.to_numeric(
+            group[baseline_score_column],
+            errors="coerce",
+        )
+        if len(group) < 3 or not model_scores.notna().all():
+            continue
+        model_ndcg = float(
+            ndcg_score(
+                [actual.astype(int).to_numpy()],
+                [model_scores.to_numpy()],
+                k=3,
+            )
+        )
+        baseline_ndcg = float(
+            ndcg_score(
+                [actual.astype(int).to_numpy()],
+                [baseline_scores.to_numpy()],
+                k=3,
+            )
+        )
+        y = actual.astype(int).to_numpy()
+        model_probability = pd.to_numeric(
+            group[model_probability_column],
+            errors="coerce",
+        )
+        market_probability = pd.to_numeric(
+            group[market_probability_column],
+            errors="coerce",
+        )
+        if (
+            y.min() != y.max()
+            and model_probability.notna().all()
+            and market_probability.notna().all()
+        ):
+            model_loss = float(
+                log_loss(y, model_probability, labels=[0, 1])
+            )
+            market_loss = float(
+                log_loss(y, market_probability, labels=[0, 1])
+            )
+        else:
+            model_loss = market_loss = float("nan")
+        race_diffs.append(
+            {
+                "race_id": group["race_id"].iloc[0],
+                "race_date": group["race_date"].iloc[0],
+                "model_vs_popularity_ndcg": model_ndcg - baseline_ndcg,
+                "model_vs_market_log_loss": model_loss - market_loss,
+            }
+        )
+
+    race_frame = pd.DataFrame(race_diffs)
+    if race_frame.empty:
+        raise ValueError("信頼区間を計算できるレースペアがありません。")
+
+    def bootstrap(unit_frame: pd.DataFrame) -> dict:
+        rng = np.random.default_rng(seed)
+        ndcg_deltas = []
+        loss_deltas = []
+        units = unit_frame.index.to_numpy()
+        for _ in range(repetitions):
+            sample = unit_frame.loc[
+                rng.choice(units, size=len(units), replace=True)
+            ]
+            ndcg_deltas.append(
+                float(sample["model_vs_popularity_ndcg"].mean())
+            )
+            valid_loss = sample["model_vs_market_log_loss"].dropna()
+            if len(valid_loss):
+                loss_deltas.append(float(valid_loss.mean()))
+        return {
+            "ndcg_at_3": {
+                "estimate": float(
+                    unit_frame["model_vs_popularity_ndcg"].mean()
+                ),
+                "ci95": [
+                    float(np.quantile(ndcg_deltas, 0.025)),
+                    float(np.quantile(ndcg_deltas, 0.975)),
+                ],
+            },
+            "log_loss": {
+                "estimate": (
+                    float(
+                        unit_frame["model_vs_market_log_loss"].mean()
+                    )
+                    if unit_frame["model_vs_market_log_loss"].notna().any()
+                    else None
+                ),
+                "ci95": (
+                    [
+                        float(np.quantile(loss_deltas, 0.025)),
+                        float(np.quantile(loss_deltas, 0.975)),
+                    ]
+                    if loss_deltas
+                    else None
+                ),
+            },
+            "repetitions": repetitions,
+            "seed": seed,
+        }
+
+    race_units = race_frame.set_index("race_id")
+    race_result = bootstrap(race_units)
+    race_result["cluster_unit"] = "race"
+    day_units = race_frame.dropna(subset=["race_date"]).copy()
+    day_units["day"] = day_units["race_date"].dt.strftime("%Y-%m-%d")
+    day_units = day_units.groupby("day", sort=False).agg(
+        model_vs_popularity_ndcg=("model_vs_popularity_ndcg", "mean"),
+        model_vs_market_log_loss=("model_vs_market_log_loss", "mean"),
+    )
+    day_result = bootstrap(day_units)
+    day_result["cluster_unit"] = "calendar_day"
+    return {
+        "bootstrap": {
+            "race": race_result,
+            "calendar_day": day_result,
+        },
+        "multiple_comparison_correction": {
+            "method": "Holm",
+            "applied": False,
+        },
+    }
 
 
 def _top_three_metrics(
@@ -1539,8 +1717,12 @@ def main():
         marketless_calibrator,
         input_is_probability=False,
     )
-    validation_market_probabilities = market_probability_model.predict_probabilities(
-        validation_df
+    validation_popularity_probabilities = (
+        market_probability_model.predict_probabilities(validation_df)
+    )
+    validation_market_probabilities = _hybrid_market_probabilities(
+        validation_df,
+        validation_popularity_probabilities,
     )
     validation_market_mask = validation_market_probabilities[
         "market_top3_probability"
@@ -1617,8 +1799,12 @@ def main():
         marketless_features,
         test_payouts,
     )
-    test_market_probabilities = market_probability_model.predict_probabilities(
-        test_df
+    test_popularity_probabilities = (
+        market_probability_model.predict_probabilities(test_df)
+    )
+    test_market_probabilities = _hybrid_market_probabilities(
+        test_df,
+        test_popularity_probabilities,
     )
     test_market_mask = test_market_probabilities[
         "market_top3_probability"
@@ -1703,6 +1889,31 @@ def main():
                     )
                 ),
             }
+        )
+        confidence_frame = test_df[
+            ["race_id", "race_date", "horse_number", "finish", "popularity"]
+        ].copy()
+        confidence_frame["model_score"] = test_model_probabilities.to_numpy()
+        confidence_frame["baseline_score"] = -pd.to_numeric(
+            confidence_frame["popularity"],
+            errors="coerce",
+        )
+        confidence_frame["model_probability"] = (
+            test_model_probabilities.to_numpy()
+        )
+        confidence_frame["market_probability"] = (
+            test_market_probabilities[
+                "market_top3_probability"
+            ].to_numpy()
+        )
+        test_probability_metrics["confidence_intervals"] = (
+            _bootstrap_confidence_intervals(
+                confidence_frame,
+                model_score_column="model_score",
+                baseline_score_column="baseline_score",
+                model_probability_column="model_probability",
+                market_probability_column="market_probability",
+            )
         )
         blend_metrics, blend_predictions_df = evaluate_model(
             model,
@@ -1881,16 +2092,37 @@ def main():
         )
         if candidate_name in production_candidates
     ]
+    validation_selection_metrics = {
+        candidate_name: {
+            "probability": (
+                validation_market_probability_metrics[
+                    "market_blend"
+                    if candidate_name == "market_blend"
+                    else candidate_name
+                ]
+                if candidate_name in (
+                    "market_blend",
+                    "market_model",
+                )
+                else {
+                    "log_loss": float(
+                        log_loss(
+                            validation_df["target_top3"],
+                            validation_marketless_probabilities,
+                            labels=[0, 1],
+                        )
+                    )
+                }
+            )
+        }
+        for candidate_name in selection_order
+    }
     selected_production_model = min(
         selection_order,
         key=lambda candidate_name: (
-            production_candidates[candidate_name][
-                "probability_metrics"
-            ]["log_loss"],
-            -production_candidates[candidate_name]["ranking"][
-                "mean_correct_picks"
+            validation_selection_metrics[candidate_name]["probability"][
+                "log_loss"
             ],
-            -production_candidates[candidate_name]["ranking"]["ndcg_at_3"],
         ),
     )
     selected_candidate_metrics = production_candidates[
@@ -1929,20 +2161,17 @@ def main():
         "selected_artifact": "data/model/top3_model.joblib",
         "selected_blend_alpha": selected_blend_alpha,
         "selection_reason": (
-            f"{selected_production_model} had the lowest test log loss "
-            f"({selected_probability_metrics['log_loss']:.6f}) and "
-            f"NDCG@3 {selected_ranking_metrics['ndcg_at_3']:.6f} with "
-            f"mean_correct_picks "
-            f"{selected_ranking_metrics['mean_correct_picks']:.6f} on "
-            f"{test_df.loc[comparison_mask, 'race_id'].nunique()} races; "
+            f"{selected_production_model} had the lowest chronological "
+            f"validation log loss; test NDCG@3 "
+            f"{selected_ranking_metrics['ndcg_at_3']:.6f} and log loss "
+            f"{selected_probability_metrics['log_loss']:.6f} are report-only; "
             f"popularity-baseline deltas are "
             f"{popularity_baseline_deltas}; candidate return comparisons "
             "are recorded below."
         ),
         "selection_method": (
-            "minimum test log loss, then maximum mean_correct_picks and "
-            "NDCG@3; payout returns are reported separately and are not "
-            "optimized on the test set"
+            "minimum chronological validation log loss; test metrics are "
+            "report-only; payout returns are not optimized"
         ),
         "comparison_race_scope": selection_scope,
         "comparison_races": int(
@@ -2019,7 +2248,7 @@ def main():
             "trained_on": "chronological validation predictions only",
         },
         "market_probability": {
-            "source": "popularity_implied",
+            "source": "odds_if_complete_else_popularity_implied",
             "method": (
                 "training-only logistic regression on popularity "
                 "percentile and log field size; normalized P(win), then "

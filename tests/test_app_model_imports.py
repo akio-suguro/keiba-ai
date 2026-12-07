@@ -22,6 +22,9 @@ sys.path.insert(0, str(Path(sys.argv[1]) / "scripts"))
 from model_calibration import (
     PopularityMarketProbabilityModel,
     SigmoidCalibratedModel,
+    OddsMarketProbabilityModel,
+    IsotonicProbabilityCalibrator,
+    TemperatureScalingCalibrator,
 )
 
 joblib.dump(
@@ -31,6 +34,9 @@ joblib.dump(
             LogisticRegression(),
         ),
         "market": PopularityMarketProbabilityModel(LogisticRegression()),
+        "odds": OddsMarketProbabilityModel(),
+        "isotonic": IsotonicProbabilityCalibrator(),
+        "temperature": TemperatureScalingCalibrator(),
     },
     sys.argv[2],
 )
@@ -70,6 +76,9 @@ ensure_scripts_path()
 models = joblib.load(sys.argv[2])
 assert type(models["top3"]).__module__ == "model_calibration"
 assert type(models["market"]).__module__ == "model_calibration"
+assert type(models["odds"]).__module__ == "model_calibration"
+assert type(models["isotonic"]).__module__ == "model_calibration"
+assert type(models["temperature"]).__module__ == "model_calibration"
 """
             subprocess.run(
                 [

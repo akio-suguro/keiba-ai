@@ -14,6 +14,91 @@ from sklearn.metrics import balanced_accuracy_score
 from scripts import model_features, train_model, train_upset_model
 
 
+class ConfidenceIntervalTests(unittest.TestCase):
+    def test_odds_market_probability_falls_back_to_popularity_per_race(self):
+        frame = pd.DataFrame(
+            [
+                {"race_id": 1, "odds": 2.0, "popularity": 1},
+                {"race_id": 1, "odds": 3.0, "popularity": 2},
+                {"race_id": 1, "odds": 5.0, "popularity": 3},
+                {"race_id": 2, "odds": np.nan, "popularity": 1},
+                {"race_id": 2, "odds": 4.0, "popularity": 2},
+                {"race_id": 2, "odds": 6.0, "popularity": 3},
+            ]
+        )
+        popularity = pd.DataFrame(
+            {
+                "market_win_probability": [0.4, 0.3, 0.3, 0.5, 0.3, 0.2],
+                "market_top3_probability": [0.8, 0.7, 0.6, 0.9, 0.7, 0.5],
+            }
+        )
+
+        result = train_model._hybrid_market_probabilities(
+            frame,
+            popularity,
+        )
+
+        self.assertEqual(
+            result["source"].tolist(),
+            [
+                "odds",
+                "odds",
+                "odds",
+                "popularity_implied",
+                "popularity_implied",
+                "popularity_implied",
+            ],
+        )
+
+    def test_bootstrap_confidence_intervals_use_race_and_day_clusters(self):
+        rows = []
+        for race_number in range(1, 13):
+            race_date = f"2026-01-{((race_number - 1) // 3) + 1:02d}"
+            for horse_number in range(1, 6):
+                finish = horse_number
+                rows.append(
+                    {
+                        "race_id": race_number,
+                        "race_date": race_date,
+                        "horse_number": horse_number,
+                        "finish": finish,
+                        "popularity": horse_number,
+                        "model_score": 6 - horse_number,
+                        "baseline_score": -horse_number,
+                        "model_probability": (
+                            0.8 if horse_number == 1 else 0.1
+                        ),
+                        "market_probability": (
+                            0.7 if horse_number == 1 else 0.125
+                        ),
+                    }
+                )
+
+        frame = pd.DataFrame(rows)
+        result = train_model._bootstrap_confidence_intervals(
+            frame,
+            model_score_column="model_score",
+            baseline_score_column="baseline_score",
+            model_probability_column="model_probability",
+            market_probability_column="market_probability",
+            repetitions=100,
+        )
+
+        self.assertEqual(
+            result["bootstrap"]["race"]["cluster_unit"],
+            "race",
+        )
+        self.assertEqual(
+            result["bootstrap"]["calendar_day"]["cluster_unit"],
+            "calendar_day",
+        )
+        self.assertEqual(result["bootstrap"]["race"]["repetitions"], 100)
+        self.assertEqual(
+            result["multiple_comparison_correction"]["method"],
+            "Holm",
+        )
+
+
 class HistoricalFeatureTests(unittest.TestCase):
     def test_pace_features_use_prior_five_runs_and_ignore_target_results(self):
         first_corner_by_horse = {
