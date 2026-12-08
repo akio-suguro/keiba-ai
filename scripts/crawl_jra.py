@@ -1907,19 +1907,35 @@ def save_race(
         if race_id is None:
             raise RuntimeError("レースIDを取得できません")
 
+        existing_horse_values = db_fetch_all(
+            conn,
+            """
+            SELECT horse_number, odds, body_weight, weight_change
+            FROM horses
+            WHERE race_id = ?
+              AND horse_number IS NOT NULL
+              AND (
+                  odds IS NOT NULL
+                  OR body_weight IS NOT NULL
+                  OR weight_change IS NOT NULL
+              )
+            """,
+            (race_id,),
+        )
         existing_odds = {
             row_value(row, "horse_number"): row_value(row, "odds")
-            for row in db_fetch_all(
-                conn,
-                """
-                SELECT horse_number, odds
-                FROM horses
-                WHERE race_id = ?
-                  AND odds IS NOT NULL
-                  AND horse_number IS NOT NULL
-                """,
-                (race_id,),
-            )
+            for row in existing_horse_values
+            if row_value(row, "odds") is not None
+        }
+        existing_body_weights = {
+            row_value(row, "horse_number"): row_value(row, "body_weight")
+            for row in existing_horse_values
+            if row_value(row, "body_weight") is not None
+        }
+        existing_weight_changes = {
+            row_value(row, "horse_number"): row_value(row, "weight_change")
+            for row in existing_horse_values
+            if row_value(row, "weight_change") is not None
         }
 
         # 馬データは検証済みの場合のみ置換
@@ -1943,8 +1959,16 @@ def save_race(
                 "time": horse.get("time"),
                 "margin": horse.get("margin"),
                 "last_3f": horse.get("last_3f"),
-                "body_weight": horse.get("body_weight"),
-                "weight_change": horse.get("weight_change"),
+                "body_weight": (
+                    horse.get("body_weight")
+                    if horse.get("body_weight") is not None
+                    else existing_body_weights.get(horse.get("horse_number"))
+                ),
+                "weight_change": (
+                    horse.get("weight_change")
+                    if horse.get("weight_change") is not None
+                    else existing_weight_changes.get(horse.get("horse_number"))
+                ),
                 "trainer": horse.get("trainer"),
                 "popularity": horse.get("popularity"),
                 "odds": (

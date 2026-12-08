@@ -150,6 +150,43 @@ class ConfidenceIntervalTests(unittest.TestCase):
         )
 
 
+class BodyWeightCoverageTests(unittest.TestCase):
+    def test_reports_annual_body_weight_and_numeric_change_coverage(self):
+        frame = pd.DataFrame(
+            {
+                "race_id": [1, 1, 1, 2, 2, 3, 3],
+                "race_date": [
+                    "2024-01-01",
+                    "2024-01-01",
+                    "2024-01-01",
+                    "2024-01-02",
+                    "2024-01-02",
+                    "2025-01-01",
+                    "2025-01-01",
+                ],
+                "body_weight": [450, 460, 470, 480, np.nan, 490, 500],
+                "weight_change": ["0", "-2", "invalid", None, 1, 2, -1],
+            }
+        )
+
+        result = train_model.body_weight_coverage_by_year(frame)
+
+        self.assertEqual(
+            result["2024"],
+            {
+                "horses": 5,
+                "body_weight_nonnull": 4,
+                "weight_change_numeric": 3,
+                "races": 2,
+                "body_weight_complete_races": 1,
+            },
+        )
+        self.assertEqual(
+            result["2025"]["body_weight_complete_races"],
+            1,
+        )
+
+
 class HistoricalFeatureTests(unittest.TestCase):
     def test_pace_features_use_prior_five_runs_and_ignore_target_results(self):
         first_corner_by_horse = {

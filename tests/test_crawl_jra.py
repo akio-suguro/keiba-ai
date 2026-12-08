@@ -701,14 +701,36 @@ class SaveRaceDeduplicationTests(unittest.TestCase):
                 ),
             }
             result_horses = [
-                {**horse, "finish": number, "odds": None}
+                {
+                    **horse,
+                    "finish": number,
+                    "odds": None,
+                    "body_weight": 500 + number,
+                    "weight_change": number - 3,
+                }
                 for number, horse in enumerate(horses, start=1)
             ]
             crawl_jra.save_race(conn, result_race, result_horses, [])
 
-            stored_odds = conn.execute(
+            missing_weight_recrawl = [
+                {
+                    **horse,
+                    "odds": None,
+                    "body_weight": None,
+                    "weight_change": None,
+                }
+                for horse in result_horses
+            ]
+            crawl_jra.save_race(
+                conn,
+                result_race,
+                missing_weight_recrawl,
+                [],
+            )
+
+            stored_horse_values = conn.execute(
                 """
-                SELECT horse_number, odds
+                SELECT horse_number, odds, body_weight, weight_change
                 FROM horses
                 WHERE race_id = (
                     SELECT id FROM races WHERE race_date = ?
@@ -717,9 +739,9 @@ class SaveRaceDeduplicationTests(unittest.TestCase):
                 """,
                 ("2026-10-24",),
             ).fetchall()
-            stored_odds = [
-                (row["horse_number"], row["odds"])
-                for row in stored_odds
+            stored_horse_values = [
+                tuple(row)
+                for row in stored_horse_values
             ]
             self.assertTrue(
                 crawl_jra.race_result_already_saved(
@@ -730,8 +752,11 @@ class SaveRaceDeduplicationTests(unittest.TestCase):
             self.assertTrue(crawl_jra.race_has_results(conn, entry_cname))
 
         self.assertEqual(
-            stored_odds,
-            [(number, float(number * 2)) for number in range(1, 6)],
+            stored_horse_values,
+            [
+                (number, float(number * 2), 500 + number, number - 3)
+                for number in range(1, 6)
+            ],
         )
 
 class UnconfirmedRaceTests(unittest.TestCase):

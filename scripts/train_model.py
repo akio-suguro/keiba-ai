@@ -601,6 +601,62 @@ def market_coverage_by_year(frame: pd.DataFrame) -> dict[str, dict[str, int]]:
     }
 
 
+def body_weight_coverage_by_year(
+    frame: pd.DataFrame,
+) -> dict[str, dict[str, int]]:
+    """Count body-weight and numeric weight-change coverage by race year."""
+    required = {
+        "race_id",
+        "race_date",
+        "body_weight",
+        "weight_change",
+    }
+    missing = required - set(frame.columns)
+    if missing:
+        raise ValueError(
+            f"馬体重カバレッジに必要な列がありません: {sorted(missing)}"
+        )
+    rows = frame[list(required)].copy()
+    rows["year"] = pd.to_datetime(
+        rows["race_date"],
+        errors="coerce",
+    ).dt.year
+    rows["weight_change"] = pd.to_numeric(
+        rows["weight_change"],
+        errors="coerce",
+    )
+    rows["weight_change_valid"] = (
+        rows["weight_change"].notna()
+        & np.isfinite(rows["weight_change"])
+    )
+    race_coverage = rows.groupby(
+        ["year", "race_id"],
+        sort=True,
+        dropna=False,
+    ).agg(
+        horses=("race_id", "size"),
+        body_weight_nonnull=("body_weight", "count"),
+        weight_change_numeric=("weight_change_valid", "sum"),
+    )
+    race_coverage["body_weight_complete"] = (
+        race_coverage["body_weight_nonnull"].eq(race_coverage["horses"])
+    )
+    yearly = race_coverage.groupby("year", sort=True).agg(
+        horses=("horses", "sum"),
+        body_weight_nonnull=("body_weight_nonnull", "sum"),
+        weight_change_numeric=("weight_change_numeric", "sum"),
+        races=("horses", "size"),
+        body_weight_complete_races=("body_weight_complete", "sum"),
+    )
+    return {
+        str(int(year)): {
+            key: int(value)
+            for key, value in row.items()
+        }
+        for year, row in yearly.iterrows()
+    }
+
+
 def _hybrid_market_probabilities(
     frame: pd.DataFrame,
     popularity_probabilities: pd.DataFrame,
@@ -2289,6 +2345,7 @@ def main():
             },
             "coverage_by_year": market_coverage_by_year(df),
         },
+        "body_weight_coverage_by_year": body_weight_coverage_by_year(df),
         "blend_alpha_selected_on_validation": blend_alpha,
         "validation": {
             "races_total": int(validation_df["race_id"].nunique()),
