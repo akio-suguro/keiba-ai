@@ -27,6 +27,7 @@ if __package__:
         SigmoidCalibratedModel,
     )
     from .model_features import (
+        BODY_WEIGHT_HISTORY_FEATURE_COLUMNS,
         HISTORICAL_FEATURE_COLUMNS,
         PACE_FEATURE_COLUMNS,
         add_race_name_history_features,
@@ -43,6 +44,7 @@ else:
         SigmoidCalibratedModel,
     )
     from model_features import (
+        BODY_WEIGHT_HISTORY_FEATURE_COLUMNS,
         HISTORICAL_FEATURE_COLUMNS,
         PACE_FEATURE_COLUMNS,
         add_race_name_history_features,
@@ -73,6 +75,11 @@ RANDOM_STATE = 42
 TRAINING_WINDOW_YEARS = 5
 FEATURE_HISTORY_YEARS = 10
 WALK_FORWARD_FOLDS = 3
+CURRENT_RACE_BODY_WEIGHT_FEATURE_COLUMNS = [
+    "body_weight",
+    "weight_change",
+    "horse_prior_body_weight_change",
+]
 
 RACE_FEATURES = (
     "race_date",
@@ -1672,8 +1679,9 @@ def walk_forward_evaluate(
     categorical_features: list[str],
     numeric_features: list[str],
     folds: int = WALK_FORWARD_FOLDS,
+    test_features_to_null: tuple[str, ...] = (),
 ) -> list[dict]:
-    """Evaluate sequential held-out calendar years using a rolling five-year window."""
+    """Evaluate held-out years and calibrated log loss without temporal leakage."""
     years = sorted(data["race_date"].dt.year.dropna().unique())
     test_years = years[-folds:]
     feature_columns = categorical_features + numeric_features
@@ -1693,15 +1701,367 @@ def walk_forward_evaluate(
             continue
         model = build_model(categorical_features, numeric_features)
         _fit_ranker(model, train, feature_columns)
-        metrics, _ = evaluate_model(model, test, feature_columns)
-        results.append(
+        ranking_test, _ = _mask_feature_values(
+            test,
+            feature_columns,
+            test_features_to_null,
+        )
+        metrics, _ = evaluate_model(model, ranking_test, feature_columns)
+        result = {
+            "train_until": str(train["race_date"].max().date()),
+            "test_year": int(year),
+            **metrics["race_level_top3"],
+        }
+
+        training_dates = np.sort(
+            train["race_date"].dt.normalize().dropna().unique()
+        )
+        if len(training_dates) < 2:
+            result["log_loss"] = None
+            result["log_loss_status"] = "insufficient_training_dates"
+            results.append(result)
+            continue
+
+        calibration_start_index = max(
+            1,
+            int(len(training_dates) * 0.8),
+        )
+        if calibration_start_index >= len(training_dates):
+            result["log_loss"] = None
+            result["log_loss_status"] = "no_temporal_calibration_holdout"
+            results.append(result)
+            continue
+        calibration_start = pd.Timestamp(
+            training_dates[calibration_start_index]
+        )
+        calibration_train = train.loc[
+            train["race_date"].dt.normalize().lt(calibration_start)
+        ].copy()
+        calibration = train.loc[
+            train["race_date"].dt.normalize().ge(calibration_start)
+        ].copy()
+        if (
+            calibration_train["target_top3"].nunique() < 2
+            or calibration["target_top3"].nunique() < 2
+        ):
+            result["log_loss"] = None
+            result["log_loss_status"] = "calibration_holdout_missing_class"
+            results.append(result)
+            continue
+
+        calibration_model = build_model(
+            categorical_features,
+            numeric_features,
+        )
+        _fit_ranker(calibration_model, calibration_train, feature_columns)
+        calibration_features, _ = _mask_feature_values(
+            calibration,
+            feature_columns,
+            test_features_to_null,
+        )
+        calibration_scores = calibration_model.predict(
+            calibration_features[feature_columns]
+        )
+        calibrator = _fit_score_calibrator(
+            calibration["target_top3"],
+            calibration_scores,
+        )
+        calibration_test, available_masked_features = (
+            _mask_feature_values(
+                test,
+                feature_columns,
+                test_features_to_null,
+            )
+        )
+        test_scores = calibration_model.predict(
+            calibration_test[feature_columns]
+        )
+        test_probabilities = calibrator.predict_proba(
+            np.asarray(test_scores).reshape(-1, 1)
+        )[:, 1]
+        result["log_loss"] = float(
+            log_loss(
+                test["target_top3"],
+                test_probabilities,
+                labels=[0, 1],
+            )
+        )
+        result["log_loss_status"] = "computed"
+        result["log_loss_calibration"] = {
+            "method": "Platt scaling on chronological holdout scores",
+            "train_end": str(calibration_train["race_date"].max().date()),
+            "calibration_start": str(
+                calibration["race_date"].min().date()
+            ),
+            "calibration_end": str(calibration["race_date"].max().date()),
+            "test_features_masked": available_masked_features,
+        }
+        results.append(result)
+    return results
+
+
+def _mask_feature_values(
+    frame: pd.DataFrame,
+    feature_columns: list[str],
+    features_to_null: tuple[str, ...],
+) -> tuple[pd.DataFrame, list[str]]:
+    masked = frame.copy()
+    available = [
+        column
+        for column in features_to_null
+        if column in feature_columns
+    ]
+    for column in available:
+        if pd.api.types.is_numeric_dtype(masked[column]):
+            masked[column] = masked[column].astype(float)
+        else:
+            masked[column] = masked[column].astype(object)
+        masked[column] = np.nan
+    return masked, available
+
+
+def _compare_walk_forward_results(
+    baseline: list[dict],
+    candidate: list[dict],
+) -> dict:
+    baseline_by_year = {
+        row["test_year"]: row
+        for row in baseline
+        if "test_year" in row
+    }
+    candidate_by_year = {
+        row["test_year"]: row
+        for row in candidate
+        if "test_year" in row
+    }
+    years = sorted(set(baseline_by_year) & set(candidate_by_year))
+    comparisons = []
+    for year in years:
+        baseline_row = baseline_by_year[year]
+        candidate_row = candidate_by_year[year]
+        baseline_loss = baseline_row.get("log_loss")
+        candidate_loss = candidate_row.get("log_loss")
+        baseline_ndcg = baseline_row.get("ndcg_at_3")
+        candidate_ndcg = candidate_row.get("ndcg_at_3")
+        comparisons.append(
             {
-                "train_until": str(train["race_date"].max().date()),
                 "test_year": int(year),
-                **metrics["race_level_top3"],
+                "baseline_log_loss": baseline_loss,
+                "candidate_log_loss": candidate_loss,
+                "log_loss_delta": (
+                    candidate_loss - baseline_loss
+                    if baseline_loss is not None
+                    and candidate_loss is not None
+                    else None
+                ),
+                "baseline_ndcg_at_3": baseline_ndcg,
+                "candidate_ndcg_at_3": candidate_ndcg,
+                "ndcg_at_3_delta": (
+                    candidate_ndcg - baseline_ndcg
+                    if baseline_ndcg is not None
+                    and candidate_ndcg is not None
+                    else None
+                ),
             }
         )
-    return results
+
+    metrics_complete = bool(comparisons) and all(
+        row["baseline_log_loss"] is not None
+        and row["candidate_log_loss"] is not None
+        and row["baseline_ndcg_at_3"] is not None
+        and row["candidate_ndcg_at_3"] is not None
+        for row in comparisons
+    )
+    same_folds = set(baseline_by_year) == set(candidate_by_year)
+    non_worse = (
+        metrics_complete
+        and same_folds
+        and len(comparisons) >= 2
+        and all(
+            row["log_loss_delta"] <= 0
+            and row["ndcg_at_3_delta"] >= 0
+            for row in comparisons
+        )
+    )
+    improved = metrics_complete and any(
+        row["log_loss_delta"] < 0
+        or row["ndcg_at_3_delta"] > 0
+        for row in comparisons
+    )
+    return {
+        "comparison_by_year": comparisons,
+        "same_folds": same_folds,
+        "metrics_complete": metrics_complete,
+        "not_worse_on_all_folds": bool(non_worse),
+        "improved_on_at_least_one_fold": bool(improved),
+        "adopt_candidate": bool(non_worse and improved),
+    }
+
+
+def _select_current_race_body_weight_features(
+    comparison: dict,
+) -> tuple[bool, str]:
+    log_loss_deltas = [
+        row["log_loss_delta"]
+        for row in comparison["comparison_by_year"]
+    ]
+    enough_comparable_folds = (
+        comparison["metrics_complete"]
+        and comparison["same_folds"]
+        and len(log_loss_deltas) >= 2
+    )
+    if not enough_comparable_folds:
+        return (
+            False,
+            "kept_existing_configuration_insufficient_comparison",
+        )
+    if all(delta <= 0 for delta in log_loss_deltas) and any(
+        delta < 0 for delta in log_loss_deltas
+    ):
+        return (
+            True,
+            "excluded_current_race_body_weight_features_lower_log_loss",
+        )
+    return (
+        False,
+        "kept_current_race_body_weight_features_log_loss_priority",
+    )
+
+
+def _body_weight_feature_experiments(
+    data: pd.DataFrame,
+    categorical_features: list[str],
+    numeric_features: list[str],
+) -> dict:
+    baseline_numeric = [
+        column
+        for column in numeric_features
+        if column not in BODY_WEIGHT_HISTORY_FEATURE_COLUMNS
+    ]
+    history_features_available = all(
+        column in data.columns and column in numeric_features
+        for column in BODY_WEIGHT_HISTORY_FEATURE_COLUMNS
+    )
+    if history_features_available:
+        history_numeric = [
+            *baseline_numeric,
+            *BODY_WEIGHT_HISTORY_FEATURE_COLUMNS,
+        ]
+        without_history = walk_forward_evaluate(
+            data,
+            categorical_features,
+            baseline_numeric,
+        )
+        with_history = walk_forward_evaluate(
+            data,
+            categorical_features,
+            history_numeric,
+        )
+        history_comparison = _compare_walk_forward_results(
+            without_history,
+            with_history,
+        )
+        history_adopted = history_comparison["adopt_candidate"]
+        history_status = "evaluated"
+    else:
+        history_numeric = baseline_numeric
+        without_history = []
+        with_history = []
+        history_comparison = {
+            "status": "required_features_unavailable",
+            "missing_features": [
+                column
+                for column in BODY_WEIGHT_HISTORY_FEATURE_COLUMNS
+                if column not in data.columns or column not in numeric_features
+            ],
+        }
+        history_adopted = False
+        history_status = "required_features_unavailable"
+
+    selected_numeric = (
+        history_numeric if history_adopted else baseline_numeric
+    )
+    normal_walk_forward = (
+        with_history if history_adopted else without_history
+    )
+    serve_with_current = walk_forward_evaluate(
+        data,
+        categorical_features,
+        selected_numeric,
+        test_features_to_null=tuple(
+            CURRENT_RACE_BODY_WEIGHT_FEATURE_COLUMNS
+        ),
+    )
+    without_current_numeric = [
+        column
+        for column in selected_numeric
+        if column not in CURRENT_RACE_BODY_WEIGHT_FEATURE_COLUMNS
+    ]
+    serve_without_current = walk_forward_evaluate(
+        data,
+        categorical_features,
+        without_current_numeric,
+        test_features_to_null=tuple(
+            CURRENT_RACE_BODY_WEIGHT_FEATURE_COLUMNS
+        ),
+    )
+    current_comparison = _compare_walk_forward_results(
+        serve_with_current,
+        serve_without_current,
+    )
+    normal_with_current = normal_walk_forward
+    exclude_current_features, current_selection_status = (
+        _select_current_race_body_weight_features(current_comparison)
+    )
+    current_comparison.pop("adopt_candidate", None)
+    current_comparison["excluded_by_log_loss_priority"] = (
+        exclude_current_features
+    )
+    if exclude_current_features:
+        selected_numeric = without_current_numeric
+        selected_walk_forward = walk_forward_evaluate(
+            data,
+            categorical_features,
+            selected_numeric,
+        )
+    else:
+        selected_walk_forward = normal_walk_forward
+
+    return {
+        "selected_numeric_features": selected_numeric,
+        "walk_forward": selected_walk_forward,
+        "body_weight_history": {
+            "status": history_status,
+            "features": BODY_WEIGHT_HISTORY_FEATURE_COLUMNS,
+            "adoption_rule": (
+                "adopt only when log loss and NDCG@3 are non-worse on every "
+                "shared fold and at least one improves across at least two "
+                "folds"
+            ),
+            "without_block": without_history,
+            "with_block": with_history,
+            "comparison": history_comparison,
+            "adopted": history_adopted,
+        },
+        "current_race_ablation": {
+            "features": [
+                column
+                for column in CURRENT_RACE_BODY_WEIGHT_FEATURE_COLUMNS
+                if column in numeric_features
+            ],
+            "adoption_rule": (
+                "log loss is primary: exclude only when log loss is "
+                "non-worse on every shared fold and improves on at least "
+                "one across at least two folds; otherwise retain existing "
+                "features; NDCG@3 remains reported"
+            ),
+            "normal_actual_values": normal_with_current,
+            "serve_missing_with_features": serve_with_current,
+            "serve_missing_without_features": serve_without_current,
+            "comparison_excluded_vs_included": current_comparison,
+            "selected_configuration": current_selection_status,
+        },
+    }
 
 
 def main():
@@ -1723,6 +2083,13 @@ def main():
         years=TRAINING_WINDOW_YEARS
     )
     df = df.loc[df["race_date"].ge(training_start)].copy()
+    body_weight_experiments = _body_weight_feature_experiments(
+        df,
+        categorical_features,
+        numeric_features,
+    )
+    numeric_features = body_weight_experiments["selected_numeric_features"]
+    feature_columns = categorical_features + numeric_features
     (
         train_df,
         validation_df,
@@ -1746,6 +2113,14 @@ def main():
     )
     print(f"検証開始日: {validation_start.date()}")
     print(f"テスト開始日: {test_start.date()}")
+    print(
+        "馬体重履歴ブロック採否: "
+        f"{body_weight_experiments['body_weight_history']['adopted']}"
+    )
+    print(
+        "当該レース馬体重特徴量: "
+        f"{body_weight_experiments['current_race_ablation']['selected_configuration']}"
+    )
     print(f"特徴量: {feature_columns}")
     print(
         "予測時点: 馬体重・市場人気が確定したレース発走前。"
@@ -2403,11 +2778,7 @@ def main():
         "validation": filtered_thresholds,
         "test": filtered_payout_metrics,
     }
-    walk_forward = walk_forward_evaluate(
-        df,
-        marketless_categorical,
-        marketless_numeric,
-    )
+    walk_forward = body_weight_experiments["walk_forward"]
     baseline_walk_forward = existing_metrics.get(
         "walk_forward_without_pace"
     )
@@ -2487,6 +2858,12 @@ def main():
     metrics["marketless_model"] = marketless_metrics
     metrics["walk_forward"] = walk_forward
     metrics["walk_forward_without_pace"] = baseline_walk_forward
+    metrics["body_weight_history_feature_evaluation"] = (
+        body_weight_experiments["body_weight_history"]
+    )
+    metrics["current_race_body_weight_ablation"] = (
+        body_weight_experiments["current_race_ablation"]
+    )
     metrics["pace_feature_evaluation"] = {
         "features": PACE_FEATURE_COLUMNS,
         "baseline_source": baseline_source,

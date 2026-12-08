@@ -483,6 +483,67 @@ class HistoricalFeatureTests(unittest.TestCase):
         self.assertEqual(current["horse_course_distance_prior_starts"], 6)
         self.assertEqual(current["jockey_horse_prior_starts"], 6)
 
+    def test_body_weight_history_block_uses_only_prior_races(self):
+        body_weights = [
+            [460, 420, 480, 500],
+            [470, 430, 490, 510],
+            [480, 440, 500, 520],
+            [470, 450, 490, 530],
+            [490, 440, 510, 540],
+            [500, 460, 480, 520],
+            [490, 450, 500, 530],
+        ]
+        changes = [10, -4, 2, -6, 8, -2, 99]
+        rows = []
+        for day, weights in enumerate(body_weights, start=1):
+            for horse_index, horse_name in enumerate(
+                ("Horse A", "Horse B", "Horse C", "Horse D"),
+            ):
+                rows.append(
+                    {
+                        "race_id": day,
+                        "race_date": f"2020-01-{day:02d}",
+                        "finish": horse_index + 1,
+                        "horse_number": horse_index + 1,
+                        "horse_name": horse_name,
+                        "jockey": f"Jockey {horse_name}",
+                        "trainer": f"Trainer {horse_name}",
+                        "body_weight": weights[horse_index],
+                        "weight_change": changes[day - 1],
+                    }
+                )
+        horses = pd.DataFrame(rows)
+
+        result = model_features.add_historical_performance_features(horses)
+        current = result.loc[
+            result["race_id"].eq(7)
+            & result["horse_name"].eq("Horse A")
+        ].iloc[0]
+        self.assertAlmostEqual(current["horse_prior_body_weight_mean_5"], 482)
+        self.assertAlmostEqual(current["horse_prior_body_weight_trend"], 18)
+        self.assertAlmostEqual(
+            current["horse_prior_weight_change_abs_mean"],
+            4.4,
+        )
+        self.assertAlmostEqual(
+            current["horse_prior_last_body_weight_race_percentile"],
+            0.75,
+        )
+
+        changed_target = horses.copy()
+        target_mask = changed_target["race_id"].eq(7)
+        changed_target.loc[target_mask, "body_weight"] = 1000
+        changed_target.loc[target_mask, "weight_change"] = 2000
+        changed_result = model_features.add_historical_performance_features(
+            changed_target
+        )
+        changed_current = changed_result.loc[
+            changed_result["race_id"].eq(7)
+            & changed_result["horse_name"].eq("Horse A")
+        ].iloc[0]
+        for feature in model_features.BODY_WEIGHT_HISTORY_FEATURE_COLUMNS:
+            self.assertEqual(current[feature], changed_current[feature])
+
     def test_race_name_encoding_uses_earlier_races_only(self):
         history = pd.DataFrame(
             [
@@ -519,6 +580,152 @@ class HistoricalFeatureTests(unittest.TestCase):
         result = model_features.add_race_relative_features(entries, ["odds"])
 
         self.assertEqual(result["odds_race_percentile"].tolist(), [0.5, 1, 0.5, 1])
+
+
+class WalkForwardEvaluationTests(unittest.TestCase):
+    def test_walk_forward_log_loss_uses_chronological_calibration_and_masking(self):
+        rows = []
+        for year in (2020, 2021, 2022):
+            for day in range(1, 9):
+                for horse_number, (target, signal) in enumerate(
+                    ((1, 2.0), (1, 1.0), (0, -1.0)),
+                    start=1,
+                ):
+                    rows.append(
+                        {
+                            "race_id": f"{year}-{day}",
+                            "race_date": f"{year}-01-{day:02d}",
+                            "horse_number": horse_number,
+                            "target_top3": target,
+                            "signal": signal,
+                            "body_weight": 450 + horse_number,
+                        }
+                    )
+        frame = pd.DataFrame(rows)
+        frame["race_date"] = pd.to_datetime(frame["race_date"])
+        prediction_calls = []
+        ranking_test_frames = []
+
+        class FakeRanker:
+            def predict(self, features):
+                prediction_calls.append(features.copy())
+                body_weight = pd.to_numeric(
+                    features["body_weight"],
+                    errors="coerce",
+                ).fillna(0)
+                return (
+                    features["signal"].to_numpy()
+                    + body_weight.to_numpy() / 1000
+                )
+
+        def fake_evaluate_model(model, test, feature_columns):
+            ranking_test_frames.append(test.copy())
+            return (
+                {
+                    "race_level_top3": {
+                        "mean_correct_picks": 1.0,
+                        "ndcg_at_3": 0.5,
+                    }
+                },
+                pd.DataFrame(),
+            )
+
+        with (
+            patch.object(
+                train_model,
+                "build_model",
+                side_effect=lambda *args: FakeRanker(),
+            ),
+            patch.object(train_model, "_fit_ranker", side_effect=lambda *args: args[0]),
+            patch.object(
+                train_model,
+                "evaluate_model",
+                side_effect=fake_evaluate_model,
+            ),
+        ):
+            results = train_model.walk_forward_evaluate(
+                frame,
+                [],
+                ["signal", "body_weight"],
+                test_features_to_null=("body_weight",),
+            )
+
+        self.assertEqual([row["test_year"] for row in results], [2021, 2022])
+        self.assertTrue(all(row["log_loss_status"] == "computed" for row in results))
+        self.assertTrue(all(row["log_loss"] is not None for row in results))
+        self.assertTrue(
+            all(
+                row["log_loss_calibration"]["train_end"]
+                < row["log_loss_calibration"]["calibration_start"]
+                for row in results
+            )
+        )
+        self.assertEqual(len(ranking_test_frames), 2)
+        self.assertTrue(
+            all(frame["body_weight"].isna().all() for frame in ranking_test_frames)
+        )
+        masked_predictions = [
+            features
+            for features in prediction_calls
+            if features["body_weight"].isna().all()
+        ]
+        self.assertEqual(len(masked_predictions), 4)
+
+    def test_walk_forward_ablation_requires_non_worsening_both_metrics(self):
+        baseline = [
+            {
+                "test_year": 2025,
+                "log_loss": 0.5,
+                "ndcg_at_3": 0.4,
+            },
+            {
+                "test_year": 2026,
+                "log_loss": 0.6,
+                "ndcg_at_3": 0.5,
+            },
+        ]
+        candidate = [
+            {
+                "test_year": 2025,
+                "log_loss": 0.49,
+                "ndcg_at_3": 0.41,
+            },
+            {
+                "test_year": 2026,
+                "log_loss": 0.61,
+                "ndcg_at_3": 0.51,
+            },
+        ]
+
+        result = train_model._compare_walk_forward_results(
+            baseline,
+            candidate,
+        )
+
+        self.assertFalse(result["not_worse_on_all_folds"])
+        self.assertFalse(result["adopt_candidate"])
+
+    def test_current_body_weight_selection_uses_log_loss_priority(self):
+        comparison = {
+            "metrics_complete": True,
+            "same_folds": True,
+            "comparison_by_year": [
+                {"log_loss_delta": 0.003, "ndcg_at_3_delta": 0.005},
+                {"log_loss_delta": 0.001, "ndcg_at_3_delta": -0.001},
+            ],
+        }
+
+        exclude, status = (
+            train_model._select_current_race_body_weight_features(
+                comparison
+            )
+        )
+
+        self.assertFalse(exclude)
+        self.assertEqual(
+            status,
+            "kept_current_race_body_weight_features_log_loss_priority",
+        )
 
 
 class TopThreeModelTests(unittest.TestCase):

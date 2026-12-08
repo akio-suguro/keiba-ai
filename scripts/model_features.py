@@ -14,6 +14,13 @@ PACE_FEATURE_COLUMNS = [
     "horse_early_position_x_pace_pressure",
 ]
 
+BODY_WEIGHT_HISTORY_FEATURE_COLUMNS = [
+    "horse_prior_body_weight_mean_5",
+    "horse_prior_body_weight_trend",
+    "horse_prior_weight_change_abs_mean",
+    "horse_prior_last_body_weight_race_percentile",
+]
+
 HISTORICAL_FEATURE_COLUMNS = [
     f"{entity}_prior_{metric}"
     for entity in ("horse", "jockey", "trainer")
@@ -28,6 +35,7 @@ HISTORICAL_FEATURE_COLUMNS = [
     "horse_prior_last_3f",
     "horse_prior_last_body_weight",
     "horse_prior_body_weight_change",
+    *BODY_WEIGHT_HISTORY_FEATURE_COLUMNS,
     "horse_surface_prior_top3_rate",
     "horse_course_distance_prior_top3_rate",
     "horse_course_distance_prior_starts",
@@ -156,6 +164,7 @@ def add_historical_performance_features(
                     "time",
                     "last_3f",
                     "body_weight",
+                    "weight_change",
                     "race_id",
                     "corner_order",
                 )
@@ -250,6 +259,29 @@ def add_historical_performance_features(
                         errors="coerce",
                     )
                     aggregations[f"__last_{name}"] = (name, "last")
+            if "weight_change" in history.columns:
+                history["__abs_weight_change"] = pd.to_numeric(
+                    history["weight_change"],
+                    errors="coerce",
+                ).abs()
+                aggregations["__mean_abs_weight_change"] = (
+                    "__abs_weight_change",
+                    "mean",
+                )
+            if {"body_weight", "race_id"}.issubset(history.columns):
+                history["__body_weight_race_percentile"] = (
+                    history["body_weight"]
+                    .groupby(history["race_id"], sort=False)
+                    .rank(
+                        method="average",
+                        pct=True,
+                        ascending=True,
+                    )
+                )
+                aggregations["__body_weight_race_percentile"] = (
+                    "__body_weight_race_percentile",
+                    "mean",
+                )
             if "time" in history.columns:
                 time_parts = (
                     history["time"]
@@ -353,6 +385,45 @@ def add_historical_performance_features(
             daily["horse_prior_days_since_last_start"] = (
                 grouped["race_date"].diff().dt.days
             )
+            if "__last_body_weight" in daily.columns:
+                prior_body_weight = grouped["__last_body_weight"].shift()
+                daily["horse_prior_body_weight_mean_5"] = grouped[
+                    "__last_body_weight"
+                ].transform(
+                    lambda values: values.shift().rolling(
+                        window=5,
+                        min_periods=1,
+                    ).mean()
+                )
+                daily["horse_prior_body_weight_trend"] = (
+                    prior_body_weight
+                    - daily["horse_prior_body_weight_mean_5"]
+                )
+                lookup_columns.extend(
+                    [
+                        "horse_prior_body_weight_mean_5",
+                        "horse_prior_body_weight_trend",
+                    ]
+                )
+            if "__mean_abs_weight_change" in daily.columns:
+                daily["horse_prior_weight_change_abs_mean"] = grouped[
+                    "__mean_abs_weight_change"
+                ].transform(
+                    lambda values: values.shift().rolling(
+                        window=5,
+                        min_periods=1,
+                    ).mean()
+                )
+                lookup_columns.append(
+                    "horse_prior_weight_change_abs_mean"
+                )
+            if "__body_weight_race_percentile" in daily.columns:
+                daily["horse_prior_last_body_weight_race_percentile"] = (
+                    grouped["__body_weight_race_percentile"].shift()
+                )
+                lookup_columns.append(
+                    "horse_prior_last_body_weight_race_percentile"
+                )
             for name in ("last_3f", "body_weight"):
                 source = f"__last_{name}"
                 if source in daily.columns:
