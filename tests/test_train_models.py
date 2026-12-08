@@ -604,6 +604,21 @@ class TopThreeModelTests(unittest.TestCase):
         self.assertEqual(metrics["excluded_races"], 1)
         self.assertEqual(metrics["winner_hit_rate"], 1)
 
+    def test_top_three_metrics_excludes_races_with_nan_scores(self):
+        predictions = pd.DataFrame(
+            {
+                "race_id": [1] * 4 + [2] * 4,
+                "horse_number": [1, 2, 3, 4] * 2,
+                "finish": [1, 2, 3, 4] * 2,
+                "score": [0.9, 0.8, np.nan, 0.1, 0.9, 0.8, 0.7, 0.1],
+            }
+        )
+
+        metrics = train_model._top_three_metrics(predictions, "score")
+
+        self.assertEqual(metrics["races"], 1)
+        self.assertEqual(metrics["excluded_races"], 1)
+
     def test_popularity_baseline_excludes_whole_races_with_missing_popularity(self):
         class EqualProbabilityModel:
             def predict_proba(self, features):
@@ -840,6 +855,53 @@ class TopThreeModelTests(unittest.TestCase):
             3,
         )
         self.assertTrue(segment["reference_only"])
+
+    def test_segment_analysis_keeps_model_market_coverage_when_popularity_missing(self):
+        test_data = pd.DataFrame(
+            {
+                "distance_m": [1600] * 8,
+                "surface": ["芝"] * 8,
+                "turf_condition": ["良"] * 8,
+                "dirt_condition": [None] * 8,
+            }
+        )
+        predictions = pd.DataFrame(
+            {
+                "race_id": [1] * 4 + [2] * 4,
+                "venue": ["中山"] * 8,
+                "horse_number": [1, 2, 3, 4] * 2,
+                "finish": [1, 2, 3, 4] * 2,
+                "popularity": [1, 2, 3, np.nan, 1, 2, 3, 4],
+                "ranking_score": [4, 3, 2, 1] * 2,
+                "predicted_rank_in_race": [1, 2, 3, 4] * 2,
+            }
+        )
+        market_probabilities = pd.DataFrame(
+            {
+                "market_win_probability": [0.4, 0.3, 0.2, 0.1] * 2,
+                "market_top3_probability": [0.8, 0.75, 0.7, 0.75] * 2,
+            }
+        )
+        payouts = pd.DataFrame(
+            columns=["race_id", "bet_type", "combination", "amount"]
+        )
+
+        result = train_model.segment_analysis(
+            test_data,
+            predictions,
+            payouts,
+            market_probabilities,
+        )
+
+        segment = result["venue"]["中山"]
+        self.assertEqual(segment["compared_races"], 2)
+        self.assertEqual(segment["popularity_compared_races"], 1)
+        self.assertEqual(segment["excluded_incomplete_popularity_races"], 1)
+        self.assertEqual(segment["model_mean_correct_picks"], 3)
+        self.assertEqual(
+            segment["popularity_baseline_mean_correct_picks"],
+            3,
+        )
 
     def test_filtered_returns_apply_validation_thresholds_without_retuning(self):
         predictions = pd.DataFrame(

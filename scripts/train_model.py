@@ -849,8 +849,10 @@ def _top_three_metrics(
     for _, group in frame.groupby("race_id", sort=False):
         finish = pd.to_numeric(group["finish"], errors="coerce")
         placed = finish.isin([1, 2, 3])
+        scores = pd.to_numeric(group[score_column], errors="coerce")
         if (
             group["horse_number"].isna().any()
+            or not scores.notna().all()
             or not finish.eq(1).sum() == 1
             or not finish.eq(2).sum() == 1
             or not finish.eq(3).sum() == 1
@@ -1454,6 +1456,7 @@ def segment_analysis(
         dirt_condition=("dirt_condition", "first"),
         field_size=("horse_number", "size"),
         market_coverage=("market_top3_probability", "count"),
+        popularity_coverage=("popularity", "count"),
     )
     favorite_probabilities = prediction_rows.loc[
         pd.to_numeric(prediction_rows["popularity"], errors="coerce").eq(1)
@@ -1481,6 +1484,9 @@ def segment_analysis(
     ).astype("string").fillna("不明")
     race_metadata["has_market_coverage"] = (
         race_metadata["market_coverage"].eq(race_metadata["field_size"])
+    )
+    race_metadata["has_popularity_coverage"] = (
+        race_metadata["popularity_coverage"].eq(race_metadata["field_size"])
     )
 
     segment_columns = {
@@ -1510,20 +1516,29 @@ def segment_analysis(
             covered_rows = segment_predictions.loc[
                 segment_predictions["race_id"].isin(covered_race_ids)
             ].copy()
+            popularity_race_ids = segment_races.loc[
+                segment_races["has_popularity_coverage"],
+                "race_id",
+            ]
+            popularity_rows = segment_predictions.loc[
+                segment_predictions["race_id"].isin(popularity_race_ids)
+            ].copy()
             if covered_rows.empty:
                 model_metrics = None
-                popularity_metrics = None
             else:
                 model_metrics = _top_three_metrics(
                     covered_rows,
                     "ranking_score",
                 )
-                covered_rows["_popularity_score"] = -pd.to_numeric(
-                    covered_rows["popularity"],
+            if popularity_rows.empty:
+                popularity_metrics = None
+            else:
+                popularity_rows["_popularity_score"] = -pd.to_numeric(
+                    popularity_rows["popularity"],
                     errors="coerce",
                 )
                 popularity_metrics = _top_three_metrics(
-                    covered_rows,
+                    popularity_rows,
                     "_popularity_score",
                 )
             payout_metrics = simulate_payout_returns(
@@ -1534,7 +1549,13 @@ def segment_analysis(
             segment_results[str(value)] = {
                 "races": races,
                 "compared_races": int(covered_race_ids.nunique()),
+                "popularity_compared_races": int(
+                    popularity_race_ids.nunique()
+                ),
                 "excluded_incomplete_popularity_races": (
+                    races - int(popularity_race_ids.nunique())
+                ),
+                "excluded_incomplete_market_races": (
                     races - int(covered_race_ids.nunique())
                 ),
                 "reference_only": races < 30,
@@ -1562,8 +1583,9 @@ def segment_analysis(
             }
         results[segment_name] = segment_results
     results["comparison_race_scope"] = (
-        "model and popularity baseline use identical complete-popularity "
-        "races; payout simulation uses every segment race with payout coverage"
+            "model uses complete-market-coverage races; popularity baseline uses "
+            "complete-popularity races; payout simulation uses every segment "
+            "race with payout coverage"
     )
     return results
 
