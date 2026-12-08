@@ -98,6 +98,57 @@ class ConfidenceIntervalTests(unittest.TestCase):
             "Holm",
         )
 
+    def test_bootstrap_skips_races_with_missing_baseline_scores(self):
+        rows = []
+        for race_number in range(1, 4):
+            for horse_number in range(1, 6):
+                rows.append(
+                    {
+                        "race_id": race_number,
+                        "race_date": f"2026-01-0{race_number}",
+                        "horse_number": horse_number,
+                        "finish": horse_number,
+                        "model_score": 6 - horse_number,
+                        "baseline_score": (
+                            np.nan if race_number == 3 else -horse_number
+                        ),
+                        "model_probability": (
+                            0.8 if horse_number == 1 else 0.1
+                        ),
+                        "market_probability": (
+                            0.7 if horse_number == 1 else 0.125
+                        ),
+                    }
+                )
+        frame = pd.DataFrame(rows)
+        valid_frame = frame.loc[frame["race_id"].ne(3)]
+
+        result = train_model._bootstrap_confidence_intervals(
+            frame,
+            model_score_column="model_score",
+            baseline_score_column="baseline_score",
+            model_probability_column="model_probability",
+            market_probability_column="market_probability",
+            repetitions=100,
+        )
+        expected = train_model._bootstrap_confidence_intervals(
+            valid_frame,
+            model_score_column="model_score",
+            baseline_score_column="baseline_score",
+            model_probability_column="model_probability",
+            market_probability_column="market_probability",
+            repetitions=100,
+        )
+
+        self.assertEqual(
+            result["bootstrap"]["race"]["ndcg_at_3"]["estimate"],
+            expected["bootstrap"]["race"]["ndcg_at_3"]["estimate"],
+        )
+        self.assertEqual(
+            result["bootstrap"]["race"]["log_loss"]["estimate"],
+            expected["bootstrap"]["race"]["log_loss"]["estimate"],
+        )
+
 
 class HistoricalFeatureTests(unittest.TestCase):
     def test_pace_features_use_prior_five_runs_and_ignore_target_results(self):

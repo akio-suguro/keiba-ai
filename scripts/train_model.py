@@ -716,7 +716,11 @@ def _bootstrap_confidence_intervals(
             group[baseline_score_column],
             errors="coerce",
         )
-        if len(group) < 3 or not model_scores.notna().all():
+        if (
+            len(group) < 3
+            or not model_scores.notna().all()
+            or not baseline_scores.notna().all()
+        ):
             continue
         model_ndcg = float(
             ndcg_score(
