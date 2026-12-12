@@ -2,13 +2,21 @@ name: Weekly Keiba Update
 
 on:
   schedule:
-    # 金曜 21:17 JST（本実行）
-    - cron: "17 12 * * 5"
-    # 土曜 08:17 JST（予備1）
-    - cron: "17 23 * * 5"
-    # 土曜 10:17 JST（予備2）
-    - cron: "17 1 * * 6"
+    # 金曜 21:23 JST（本実行）
+    - cron: "23 12 * * 5"
+    # 土曜 08:41 JST（予備1）
+    - cron: "41 23 * * 5"
+    # 土曜 10:37 JST（予備2）
+    - cron: "37 1 * * 6"
+    # 土曜 11:17 JST（予備3）
+    - cron: "17 2 * * 6"
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Force a weekly update even if this week is already complete."
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -52,7 +60,7 @@ jobs:
         id: weekly-update
         env:
           DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
-          FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' }}
+          FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force != 'false' }}
         run: |
           if [ "$FORCE_RUN" = "true" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"

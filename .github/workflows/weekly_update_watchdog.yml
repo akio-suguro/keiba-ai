@@ -1,0 +1,59 @@
+name: Weekly Keiba Update Watchdog
+
+on:
+  schedule:
+    # 土曜 12:07 JST
+    - cron: "7 3 * * 6"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.lock
+
+      - name: Install dependencies
+        run: pip install -r requirements.lock
+
+      - name: Verify database configuration
+        env:
+          DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "NEON_DATABASE_URL secret is required." >&2
+            exit 1
+          fi
+
+      - name: Check weekly update status
+        id: weekly-update
+        env:
+          DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+        run: python scripts/weekly_update_state.py check
+
+      - name: Record completed update
+        if: steps.weekly-update.outputs.run == 'false'
+        run: |
+          echo "This week's update is already complete; no dispatch was needed." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Dispatch non-forced weekly update
+        if: steps.weekly-update.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "This week's update is incomplete; dispatching a non-forced run." >> "$GITHUB_STEP_SUMMARY"
+          gh workflow run daily_update.yml --ref main --field force=false
+          echo "The weekly update workflow was dispatched." >> "$GITHUB_STEP_SUMMARY"
